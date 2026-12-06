@@ -58,6 +58,24 @@ Hard guards — enforced by a hook, not just instructions:
 
 The agent cannot do any of these; a hook blocks it. You still can.
 
+## Local code review
+
+Run a standalone read-only review against an approved UTF-8 spec, including Japanese requirements. The reviewer uses Python 3, Git, and a model installed in a local Ollama server. Katsuo is MIT-licensed. Model weights are installed separately under their own licenses.
+
+```bash
+OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 ollama serve
+```
+
+From the repository under review, pass a model tag from `ollama list`. For example, install `qwen3.5:9b` with `ollama pull qwen3.5:9b` before running your first review.
+
+```bash
+python3 /path/to/Katsuo/review.py --spec docs/specs/feature.md --model qwen3.5:9b
+```
+
+The default is staged changes. Add `--base main` to review committed changes since the branch diverged from `main`. Use an Ollama version that exposes `/api/status`, such as 0.32.4, so the CLI can verify that cloud features are disabled before sending the spec and diff to loopback.
+
+Each JSON finding pairs a requirement quote and the exact changed line with the model's explanation. Human reviewers should verify the findings. The combined spec and annotated diff must fit in 12,000 UTF-8 bytes after JSON encoding. To try a synthetic Japanese bug and clean change, run `python3 tests/e2e_local_review.py --model qwen3.5:9b` from the Katsuo checkout.
+
 ## Install
 
 **Claude Code**
@@ -105,6 +123,7 @@ A passing test proves the tested path. It does not make every future model decis
 ```text
 skills/katsuo/SKILL.md  the command and working process
 agents/reviewer.md      independent reviewer (read-only)
+review.py               standalone local code review
 hooks/guard_git.py      PR-only Git guard
 tests/e2e_smoke.py      deterministic and live proof command
 CHANGELOG.md            what changed in each release

@@ -58,6 +58,24 @@ Katsuoは好奇心旺盛な魚です。行動する前に必要な情報を集�
 
 エージェントはこれらを実行できません。フックがブロックします。あなた自身は実行できます。
 
+## ローカルコードレビュー
+
+承認済みの UTF-8 仕様書と Git の差分を照合する読み取り専用のレビュー機能です。日本語の仕様書を使えます。Python 3、Git、Ollama にインストール済みのモデルが必要です。Katsuo は MIT ライセンスです。モデルはそれぞれのライセンスに従って別途取得します。
+
+```bash
+OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 ollama serve
+```
+
+レビュー対象のリポジトリで、`ollama list` に表示されるモデルを指定して実行します。例のモデルを使う場合は、事前に `ollama pull qwen3.5:9b` で取得してください。
+
+```bash
+python3 /path/to/Katsuo/review.py --spec docs/specs/feature.md --model qwen3.5:9b
+```
+
+既定ではステージ済みの変更を確認します。`--base main` を指定すると、`main` との分岐点から `HEAD` までの変更を確認します。仕様書と差分を送信する前に、ローカルの `/api/status` で Ollama のクラウド機能が無効になっていることを確認します。動作確認には Ollama 0.32.4 を使用しました。
+
+結果は、要件の引用、該当する変更行、モデルによる影響の説明を含む JSON です。指摘の妥当性は人が確認してください。仕様書と行番号付きの差分を JSON にした入力の上限は、UTF-8 で 12,000 バイトです。Katsuo のリポジトリで `python3 tests/e2e_local_review.py --model qwen3.5:9b` を実行すると、日本語の仕様で不具合を含む変更と正常な変更を試せます。
+
 ## インストール
 
 **Claude Code**
@@ -105,6 +123,7 @@ python3 tests/e2e_smoke.py --live
 ```text
 skills/katsuo/SKILL.md  コマンドと作業プロセス
 agents/reviewer.md      独立レビュアー（読み取り専用）
+review.py               ローカルコードレビュー
 hooks/guard_git.py      PR運用を守るGitガード
 tests/e2e_smoke.py      決定的テストとライブ動作証明
 CHANGELOG.md            変更履歴
