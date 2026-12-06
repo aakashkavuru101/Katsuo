@@ -1,0 +1,124 @@
+"""Exercise the review CLI with real Git snapshots and stubbed Ollama responses."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import review
+
+
+REQUIREMENT = "税込金額は小数点以下を切り捨てる。"
+FINDING = {"requirement_line": 1, "line_id": 2, "impact": "端数が切り捨てられません。", "violates_spec": True}
+CLOUD_OFF = {"cloud": {"disabled": True}}
+
+
+def reply(candidates, reason="stop"):
+    return {
+        "done": True,
+        "done_reason": reason,
+        "message": {"content": json.dumps({"candidates": candidates})},
+    }
+
+
+class LocalReviewTest(unittest.TestCase):
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "-c", "core.hooksPath=/dev/null", *args],
+            stderr=subprocess.PIPE,
+        )
+
+    def setUp(self):
+        repo = tempfile.TemporaryDirectory()
+        self.addCleanup(repo.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(repo.name)
+        self.git("init", "-q")
+        Path("price.py").write_text("def total(amount):\n    return int(amount)\n")
+        self.git("add", "price.py")
+        self.git("commit", "-qm", "baseline")
+        Path("price.py").write_text("def total(amount):\n    return round(amount)\n")
+        self.git("add", "price.py")
+        Path("spec.md").write_text(REQUIREMENT + "\n", encoding="utf-8")
+
+    def run_review(self, *responses, extra_args=()):
+        stdout, stderr = StringIO(), StringIO()
+        with patch("review.HTTPConnection") as client, redirect_stdout(stdout), redirect_stderr(stderr):
+            client.return_value.getresponse.side_effect = [
+                SimpleNamespace(status=200, read=lambda _, value=value: json.dumps(value).encode())
+                for value in responses
+            ]
+            status = review.main(["--spec", "spec.md", "--model", "test:local", *extra_args])
+            requests = client.return_value.request.call_args_list
+            if requests:
+                self.assertEqual(client.call_args.args[:2], ("127.0.0.1", 11434))
+        return status, stdout.getvalue(), stderr.getvalue(), requests
+
+    def test_review_uses_staged_diff_and_japanese_spec(self):
+        Path("price.py").write_text("def total(amount):\n    return 1000\n")
+        before = self.git("status", "--porcelain")
+        status, output, errors, requests = self.run_review(CLOUD_OFF, reply([FINDING]))
+        self.assertEqual((status, errors), (0, ""))
+        self.assertEqual(json.loads(output), {"findings": [{
+            "requirement": REQUIREMENT, "location": "price.py:2", "impact": FINDING["impact"],
+            "evidence": "+    return round(amount)",
+        }]})
+        self.assertEqual([request.args[:2] for request in requests],
+                         [("GET", "/api/status"), ("POST", "/api/chat")])
+        payload = json.loads(requests[1].kwargs["body"])
+        self.assertEqual(payload["model"], "test:local")
+        context = json.loads(payload["messages"][1]["content"])
+        self.assertEqual(context["specification"], {"1": REQUIREMENT})
+        self.assertIn("+[2]     return round(amount)", context["diff"])
+        self.assertNotIn("return 1000", context["diff"])
+        self.assertEqual(self.git("status", "--porcelain"), before)
+
+    def test_base_reviews_committed_changes(self):
+        base = self.git("rev-parse", "HEAD").decode().strip()
+        self.git("commit", "-qm", "change rounding")
+        status, output, errors, requests = self.run_review(
+            CLOUD_OFF, reply([dict(FINDING, line_id=1)]), extra_args=("--base", base),
+        )
+        self.assertEqual((status, errors), (0, ""))
+        self.assertEqual(json.loads(output)["findings"][0]["evidence"], "-    return int(amount)")
+        payload = json.loads(requests[1].kwargs["body"])
+        context = json.loads(payload["messages"][1]["content"])
+        self.assertIn("+[2]     return round(amount)", context["diff"])
+
+    def test_cloud_must_be_explicitly_disabled_before_sending_inputs(self):
+        for status_response in ({"cloud": {"disabled": False}}, {}):
+            with self.subTest(status_response=status_response):
+                status, output, errors, requests = self.run_review(status_response)
+                self.assertEqual((status, output), (1, ""))
+                self.assertIn("OLLAMA_NO_CLOUD=1", errors)
+                self.assertEqual([request.args[:2] for request in requests], [("GET", "/api/status")])
+
+    def test_incomplete_or_ungrounded_review_is_an_error(self):
+        for response in (reply([], "length"), reply([dict(FINDING, requirement_line=2)]),
+                         reply([dict(FINDING, line_id=3)])):
+            with self.subTest(response=response):
+                status, output, errors, _ = self.run_review(CLOUD_OFF, response)
+                self.assertEqual((status, output), (1, ""))
+                self.assertIn("Ollama", errors)
+
+    def test_candidate_that_satisfies_the_spec_is_not_reported(self):
+        candidate = dict(FINDING, impact="仕様を満たしています。", violates_spec=False)
+        status, output, errors, _ = self.run_review(CLOUD_OFF, reply([candidate]))
+        self.assertEqual((status, errors), (0, ""))
+        self.assertEqual(json.loads(output), {"findings": []})
+
+    def test_oversized_input_stops_before_ollama(self):
+        Path("spec.md").write_text("あ" * 5_000, encoding="utf-8")
+        status, output, errors, requests = self.run_review()
+        self.assertEqual((status, output, requests), (1, "", []))
+        self.assertIn("12,000 UTF-8 bytes", errors)
+
+
+if __name__ == "__main__":
+    unittest.main()
