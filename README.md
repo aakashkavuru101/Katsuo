@@ -74,7 +74,11 @@ python3 /path/to/Katsuo/review.py --spec docs/specs/feature.md --model qwen3.5:9
 
 The default is staged changes. Add `--base main` to review committed changes since the branch diverged from `main`. Use an Ollama version that exposes `/api/status`, such as 0.32.4, so the CLI can verify that cloud features are disabled before sending the spec and diff to loopback.
 
-Each JSON finding pairs a requirement quote and the exact changed line with the model's explanation. Human reviewers should verify the findings. The combined spec and annotated diff must fit in 12,000 UTF-8 bytes after JSON encoding. To try a synthetic Japanese bug and clean change, run `python3 tests/e2e_local_review.py --model qwen3.5:9b` from the Katsuo checkout.
+Each JSON finding pairs a requirement quote and the exact changed line with the model's explanation. Katsuo asks the model to trace a concrete case for each affected requirement, including those the change satisfies. `unchecked_requirements` lists spec line numbers the model left unevaluated. Review those lines even when `findings` is empty.
+
+Katsuo searches other files in the same Git snapshot when the diff introduces a single new call or the model asks for more evidence. A finding can cite an exact excerpt and its starting location in `related_evidence`. `unresolved_context` names a symbol for which Katsuo needs more evidence. The combined input must fit in 12,000 UTF-8 bytes after JSON encoding.
+
+To compare an identical diff with two different helper implementations, run `python3 tests/e2e_adaptive_review.py --model qwen3.5:9b` from the Katsuo checkout. Human reviewers should verify the findings.
 
 ## Install
 
