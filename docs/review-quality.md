@@ -43,4 +43,8 @@ The updated reviewer asks for a concrete check of each affected requirement. It 
 | Freshness before | Two findings at the timestamp comparison. The reviewer identifies that a late review can suppress a required request. One example takes a branch that correctly requests a review. |
 | Freshness after | No findings |
 
-All four reviews completed without unchecked requirements or outstanding lookups. Both defect categories surfaced, with zero false alarms on the corrected snapshots. The strict gate still fails on explanation accuracy. These snapshots were used to develop the revised prompt and serve as regression cases. The current reviewer SHA-256 is `9eb451b9809886eaad9498e4e4443f3648e2bc02713ecc9cb0fdeac89cd6cd19`.
+All four reviews completed without unchecked requirements or outstanding lookups. Both defect categories surfaced, with zero false alarms on the corrected snapshots. The strict gate still fails on explanation accuracy. These snapshots were used to develop the revised prompt and serve as regression cases. The reviewer SHA-256 for this replay was `9eb451b9809886eaad9498e4e4443f3648e2bc02713ecc9cb0fdeac89cd6cd19`.
+
+## Finding verification
+
+The reviewer now asks the model to reconstruct a concrete counterexample from the cited source before publishing a proposed finding. It keeps the original source location and lists the requirement as unchecked if the proposal cannot be confirmed. Automated tests exercise this behavior with simulated model responses. A live replay and a comparison on fresh PRs remain necessary to measure the effect on explanation accuracy, missed defects, and false alarms.

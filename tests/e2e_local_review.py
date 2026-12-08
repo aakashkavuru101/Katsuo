@@ -35,7 +35,7 @@ def main():
             subprocess.run([*git, "add", "price.py"], check=True)
             result = subprocess.run(
                 [sys.executable, str(ROOT / "review.py"), "--model", args.model, "--spec", str(spec)],
-                cwd=repo, capture_output=True, encoding="utf-8", timeout=130,
+                cwd=repo, capture_output=True, encoding="utf-8", timeout=390,
             )
             print(f"{case}\n{result.stdout}", flush=True)
             if result.returncode:

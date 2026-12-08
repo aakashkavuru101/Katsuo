@@ -19,6 +19,7 @@ FINDING = {
     "impact": "端数が切り捨てられません。", "violates_spec": True,
 }
 CLOUD_OFF = {"cloud": {"disabled": True}}
+COUNTEREXAMPLE = {"scenario": "入力金額は11.9円です。", "expected": "11円を返します。", "actual": "12円を返します。"}
 
 
 def reply(candidates, reason="stop", context_request=""):
@@ -27,6 +28,13 @@ def reply(candidates, reason="stop", context_request=""):
         "done_reason": reason,
         "message": {"content": json.dumps({"candidates": candidates, "context_request": context_request})},
     }
+
+
+def verification(*checks):
+    return {"done": True, "done_reason": "stop", "message": {"content": json.dumps({"checks": checks})}}
+
+
+VERIFIED = verification(dict(COUNTEREXAMPLE, finding_id=1))
 
 
 class LocalReviewTest(unittest.TestCase):
@@ -67,14 +75,15 @@ class LocalReviewTest(unittest.TestCase):
     def test_review_uses_staged_diff_and_japanese_spec(self):
         Path("price.py").write_text("def total(amount):\n    return 1000\n")
         before = self.git("status", "--porcelain")
-        status, output, errors, requests = self.run_review(CLOUD_OFF, reply([FINDING]))
+        proposal = dict(FINDING, impact="unrelated.py の処理が誤っています。")
+        status, output, errors, requests = self.run_review(CLOUD_OFF, reply([proposal]), CLOUD_OFF, VERIFIED)
         self.assertEqual((status, errors), (0, ""))
         self.assertEqual(json.loads(output), {"findings": [{
-            "requirement": REQUIREMENT, "location": "price.py:2", "impact": FINDING["impact"],
-            "evidence": "+    return round(amount)",
+            "requirement": REQUIREMENT, "location": "price.py:2", "impact": "\n".join(COUNTEREXAMPLE.values()),
+            "evidence": "+    return round(amount)", "counterexample": COUNTEREXAMPLE,
         }]})
         self.assertEqual([request.args[:2] for request in requests],
-                         [("GET", "/api/status"), ("POST", "/api/chat")])
+                         [("GET", "/api/status"), ("POST", "/api/chat")] * 2)
         payload = json.loads(requests[1].kwargs["body"])
         self.assertEqual(payload["model"], "test:local")
         allowed_requests = payload["format"]["properties"]["context_request"]["enum"]
@@ -89,13 +98,17 @@ class LocalReviewTest(unittest.TestCase):
         self.assertEqual(context["specification"], {"1": REQUIREMENT})
         self.assertIn("+[2]     return round(amount)", context["diff"])
         self.assertNotIn("return 1000", context["diff"])
+        verification_payload = json.loads(requests[3].kwargs["body"])
+        verification_input = json.loads(verification_payload["messages"][1]["content"])
+        self.assertEqual(verification_input, dict(context, proposed_findings={"1": [1, 2, 0]}))
+        self.assertNotIn("unrelated.py", output)
         self.assertEqual(self.git("status", "--porcelain"), before)
 
     def test_base_reviews_committed_changes(self):
         base = self.git("rev-parse", "HEAD").decode().strip()
         self.git("commit", "-qm", "change rounding")
         status, output, errors, requests = self.run_review(
-            CLOUD_OFF, reply([dict(FINDING, line_id=1)]), extra_args=("--base", base),
+            CLOUD_OFF, reply([dict(FINDING, line_id=1)]), CLOUD_OFF, VERIFIED, extra_args=("--base", base),
         )
         self.assertEqual((status, errors), (0, ""))
         self.assertEqual(json.loads(output)["findings"][0]["evidence"], "-    return int(amount)")
@@ -107,16 +120,19 @@ class LocalReviewTest(unittest.TestCase):
         Path("test_price.py").write_text("assert total(11.9) == 999\n")
         status, output, errors, requests = self.run_review(
             CLOUD_OFF, reply([], context_request="total"), CLOUD_OFF, reply([dict(FINDING, context_id=1)]),
+            CLOUD_OFF, VERIFIED,
         )
         self.assertEqual((status, errors), (0, ""))
         self.assertEqual([request.args[:2] for request in requests], [
-            ("GET", "/api/status"), ("POST", "/api/chat"), ("GET", "/api/status"), ("POST", "/api/chat"),
-        ])
+            ("GET", "/api/status"), ("POST", "/api/chat"),
+        ] * 3)
         payload = json.loads(requests[3].kwargs["body"])
         context = json.loads(payload["messages"][1]["content"])["repository_context"]
         evidence = {"location": "test_price.py:1", "evidence": "assert total(11.9) == 11"}
         self.assertEqual(context, {"1": evidence})
         self.assertEqual(json.loads(output)["findings"][0]["related_evidence"], evidence)
+        verification_input = json.loads(json.loads(requests[5].kwargs["body"])["messages"][1]["content"])
+        self.assertEqual(verification_input["repository_context"], context)
 
     def test_introduced_call_looks_up_helper_before_first_response(self):
         Path("helpers.py").write_text("def round(amount):\n    return amount\n")
@@ -125,10 +141,10 @@ class LocalReviewTest(unittest.TestCase):
         Path("price.py").write_text("from helpers import round\n\ndef total(amount):\n    return round(amount)\n")
         self.git("add", "price.py")
         status, output, errors, requests = self.run_review(
-            CLOUD_OFF, reply([dict(FINDING, line_id=4, context_id=1)]),
+            CLOUD_OFF, reply([dict(FINDING, line_id=4, context_id=1)]), CLOUD_OFF, VERIFIED,
         )
         self.assertEqual((status, errors), (0, ""))
-        self.assertEqual(len(requests), 2)
+        self.assertEqual(len(requests), 4)
         evidence = {"location": "helpers.py:1", "evidence": "def round(amount):\n    return amount"}
         self.assertEqual(json.loads(output)["findings"][0]["related_evidence"], evidence)
         payload = json.loads(requests[1].kwargs["body"])
@@ -157,6 +173,7 @@ class LocalReviewTest(unittest.TestCase):
         self.git("add", "test_price.py")
         status, output, errors, _ = self.run_review(
             CLOUD_OFF, reply([], context_request="total"), CLOUD_OFF, reply([dict(FINDING, context_id=1)]),
+            CLOUD_OFF, VERIFIED,
             extra_args=("--base", base),
         )
         self.assertEqual((status, errors), (0, ""))
@@ -233,13 +250,37 @@ class LocalReviewTest(unittest.TestCase):
         Path("spec.md").write_text(f"# 価格仕様\n\n{REQUIREMENT}\n入力金額は0以上とする。\n", encoding="utf-8")
         heading = dict(FINDING, line_id=0, impact="見出しです。", violates_spec=False)
         status, output, errors, _ = self.run_review(
-            CLOUD_OFF, reply([heading, dict(FINDING, requirement_line=3)]),
+            CLOUD_OFF, reply([heading, dict(FINDING, requirement_line=3)]), CLOUD_OFF, VERIFIED,
         )
         self.assertEqual((status, errors), (0, ""))
         report = json.loads(output)
         self.assertEqual(report["unchecked_requirements"], [4])
         self.assertEqual(len(report["findings"]), 1)
         self.assertEqual(report["findings"][0]["requirement"], REQUIREMENT)
+
+    def test_unconfirmed_violation_keeps_the_requirement_unchecked(self):
+        expected = "11円を返します。"
+        for check in (verification(), verification(dict(COUNTEREXAMPLE, finding_id=1, expected=expected, actual=expected))):
+            with self.subTest(check=check):
+                status, output, errors, _ = self.run_review(CLOUD_OFF, reply([FINDING]), CLOUD_OFF, check)
+                self.assertEqual((status, errors), (0, ""))
+                self.assertEqual(json.loads(output), {"findings": [], "unchecked_requirements": [1]})
+
+    def test_verification_cannot_introduce_a_finding(self):
+        check = dict(COUNTEREXAMPLE, finding_id=1)
+        for response in (verification(dict(check, finding_id=2)), verification(check, check)):
+            with self.subTest(response=response):
+                status, output, errors, _ = self.run_review(CLOUD_OFF, reply([FINDING]), CLOUD_OFF, response)
+                self.assertEqual((status, output), (1, ""))
+                self.assertIn("verification ID", errors)
+
+    def test_cloud_is_checked_before_finding_verification(self):
+        status, output, errors, requests = self.run_review(CLOUD_OFF, reply([FINDING]), {"cloud": {"disabled": False}})
+        self.assertEqual((status, output), (1, ""))
+        self.assertIn("OLLAMA_NO_CLOUD=1", errors)
+        self.assertEqual([request.args[:2] for request in requests], [
+            ("GET", "/api/status"), ("POST", "/api/chat"), ("GET", "/api/status"),
+        ])
 
     def test_oversized_input_stops_before_ollama(self):
         Path("spec.md").write_text("あ" * 5_000, encoding="utf-8")

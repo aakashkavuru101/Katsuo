@@ -4,11 +4,12 @@ Katsuo should look for specific evidence when the specification and diff leave a
 
 | ID | Acceptance criteria |
 |---|---|
-| AC1 | Katsuo searches for a single newly introduced call before review. A self-contained diff uses one model response. If the model asks for additional evidence and the first request had no related lines, Katsuo can search for one identifier from the diff and use the matches in a follow-up. |
+| AC1 | Katsuo searches for a single newly introduced call before review. If the model asks for additional evidence and the first request had no related lines, Katsuo can search for one identifier from the diff and use the matches in a follow-up. |
 | AC2 | The lookup has a one-round and input-size limit. Katsuo checks that cloud features are disabled before each model request and treats source and search results as data. It reads Git snapshots and executes no project code. |
 | AC3 | Findings about a looked-up identifier need an exact source excerpt as well as the changed line and requirement. The report names outstanding lookups or missing citations so a human can follow up. |
 | AC4 | A paired Japanese-spec evaluation checks that the same model flags the defective change and stays quiet on the identical diff when the unchanged helper satisfies the spec. Existing self-contained cases continue to pass. |
 | AC5 | For each affected requirement, the model traces a concrete case through the code and compares its result with the expected result. The report lists omitted or ungrounded spec line numbers in `unchecked_requirements`, including when there are no findings. |
+| AC6 | Proposed findings receive one separate model call using the same spec, snapshot, and cited source. A published finding includes a concrete input, expected result, and different actual result. The report lists requirements with unconfirmed proposals in `unchecked_requirements`. |
 
 ## Evaluation
 

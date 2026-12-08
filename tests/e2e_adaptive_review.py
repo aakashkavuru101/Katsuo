@@ -51,7 +51,7 @@ def main():
             for name, reviewer in reviewers:
                 result = subprocess.run(
                     [sys.executable, str(reviewer), "--model", args.model, "--spec", str(spec)],
-                    cwd=repo, capture_output=True, encoding="utf-8", timeout=250,
+                    cwd=repo, capture_output=True, encoding="utf-8", timeout=390,
                 )
                 print(f"{name} {case}\n{result.stdout or result.stderr}", flush=True)
                 if name == "baseline":

@@ -60,7 +60,7 @@ def main():
                     start = time.monotonic()
                     result = subprocess.run(
                         [sys.executable, str(script), "--model", args.model, "--base", case["base"], "--spec", str(spec)],
-                        cwd=repo, encoding="utf-8", capture_output=True, timeout=300,
+                        cwd=repo, encoding="utf-8", capture_output=True, timeout=390,
                     )
                     record = {
                         "case": case["id"], "snapshot": state, "head": head, "reviewer": name,
