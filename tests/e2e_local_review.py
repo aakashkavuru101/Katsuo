@@ -35,13 +35,16 @@ def main():
             subprocess.run([*git, "add", "price.py"], check=True)
             result = subprocess.run(
                 [sys.executable, str(ROOT / "review.py"), "--model", args.model, "--spec", str(spec)],
-                cwd=repo, capture_output=True, encoding="utf-8", timeout=130,
+                cwd=repo, capture_output=True, encoding="utf-8", timeout=390,
             )
             print(f"{case}\n{result.stdout}", flush=True)
             if result.returncode:
                 failures.append(f"{case}: {result.stderr.strip()}")
                 continue
-            findings = json.loads(result.stdout)["findings"]
+            report = json.loads(result.stdout)
+            if report.get("unresolved_context") or report.get("unchecked_requirements"):
+                failures.append(f"{case}: reviewer left part of the requirement unchecked")
+            findings = report["findings"]
             if case == "rounding regression" and not any(
                 item["location"] == "price.py:2" and "切り捨て" in item["requirement"]
                 and "round(amount)" in item["evidence"] and re.search(r"[ぁ-んァ-ン]", item["impact"])
