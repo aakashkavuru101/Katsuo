@@ -50,11 +50,12 @@ class QualityTest(unittest.TestCase):
         self.git("commit", "-qm", "fixture", "--no-gpg-sign")
         return self.git("rev-parse", "HEAD")
 
-    def run_quality(self, *args, summary=""):
+    def run_quality(self, *args, summary="", extra_env=None):
+        env = dict(os.environ, GITHUB_STEP_SUMMARY=summary, PYTHONDONTWRITEBYTECODE="1")
+        env.update(extra_env or {})
         return subprocess.run(
             [sys.executable, str(ROOT / "quality.py"), *args], cwd=self.repo, timeout=15,
-            env=dict(os.environ, GITHUB_STEP_SUMMARY=summary, PYTHONDONTWRITEBYTECODE="1"),
-            capture_output=True, encoding="utf-8",
+            env=env, capture_output=True, encoding="utf-8",
         )
 
     def test_reports_passing_failing_and_missing_evidence_on_pr_revision(self):
@@ -354,6 +355,25 @@ AC1: Example only.
         self.assertEqual(run.returncode, 1)
         self.assertIn("could not write the JSON report", run.stderr)
         self.assertIn("Test suite passed", run.stdout)
+
+    def test_github_artifact_records_pr_and_workflow_attempt(self):
+        self.add_passing_change()
+        event = self.write("event.json", json.dumps({
+            "repository": {"full_name": "example/Katsuo"}, "number": 23,
+            "pull_request": {"head": {"sha": "source-commit"}},
+        }))
+        self.commit()
+        output = self.repo / "decision.json"
+        run = self.run_quality(
+            "--base", self.base, "--json-report", str(output), "--github-event", str(event),
+            extra_env={"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2"},
+        )
+
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["github"], {
+            "repository": "example/Katsuo", "pull_request": 23, "source_head": "source-commit",
+            "run_id": 123, "run_attempt": 2,
+        })
 
     def test_rejects_invalid_review_question_mappings(self):
         for items, expected in (

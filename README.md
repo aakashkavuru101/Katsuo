@@ -76,6 +76,14 @@ python3 quality.py --spec docs/specs/pr-acceptance-evidence.md
 
 For coding agents and scripts, add `--json-report /tmp/katsuo-decision.json`. GitHub uploads the same report as the `katsuo-decision` artifact on PR runs, including test failures. See the [report format](docs/specs/pr-decision-json.md#report-format).
 
+With the GitHub CLI signed in, read the current decision for an open PR from the checkout.
+
+```bash
+python3 pr_status.py 123
+```
+
+The command exits successfully when it returns a current report, including a report that asks the author to fix CI. Pending, stale, or unavailable evidence returns its status and reason as JSON with an unsuccessful exit. The current report is identified by the source head, tested merge revision, base revision, and workflow attempt.
+
 In the spec, add a `## Test evidence` section. Use the exact test ID shown by `unittest` for each link. Repeat a criterion on separate lines to require multiple test results.
 
 ```markdown

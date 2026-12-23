@@ -26,6 +26,7 @@ Use `--json-report PATH` with either `--base` or `--spec`. On GitHub, download t
 | --- | --- |
 | `schema_version` | Integer `1`. |
 | `decision` | `would_proceed`, `needs_author_action`, or `needs_human_decision` in PR mode. Null in explicit spec mode. |
+| `github` | PR artifacts record the repository, PR number, source head, run ID, and attempt. Null for local reports. |
 | `revisions` | Git SHAs in `head` and `base`, plus `working_tree_dirty`. Unavailable values are null. |
 | `suite` | `passed`, `tests_run`, `rerun_args` for the full suite, and the `failures` array. Each failure includes `test_id`, display `kinds`, targeted `rerun_args` or null, and `linked_criteria` grouped by spec. |
 | `review_questions_markdown` | Active review messages for `needs_human_decision`. Empty for other decisions. |
