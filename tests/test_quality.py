@@ -81,6 +81,10 @@ class QualityTest(unittest.TestCase):
 - AC2: `test_sample.SampleTest.test_bad_subtest`
 - AC3: `test_sample.SampleTest.test_skip_subtest`
 - AC4: `test_sample.SampleTest.test_missing`
+
+## レビュー時の確認事項
+
+- AC2: 返金にも同じ丸め方を適用しますか？
 """)
         head = self.commit()
         summary = self.repo / "summary.md"
@@ -92,12 +96,14 @@ class QualityTest(unittest.TestCase):
         self.assertIn("Advisory decision — Needs author action", report)
         self.assertIn("Fix the test suite failures", report)
         self.assertNotIn("Needs your decision", report)
+        self.assertNotIn("**AC2** in <code>docs/specs/price.md</code>", report)
         self.assertIn(f"Checkout `{head}`.", report)
         self.assertIn("docs/specs/price.md", report)
         self.assertNotIn("unchanged.md", report)
         self.assertIn(f"**AC1** 小数点以下を切り捨てる。 | Passing evidence | `{PASSING_TEST}` (passed)", report)
         self.assertIn("**AC2** 丸め処理を確認する。 | Failing evidence", report)
         self.assertIn("`test_sample.SampleTest.test_bad_subtest` (failed)", report)
+        self.assertIn("返金にも同じ丸め方を適用しますか？", report)
         self.assertIn("**AC3** 追加の入力例を確認する。 | Needs evidence", report)
         self.assertIn("`test_sample.SampleTest.test_skip_subtest` (skipped)", report)
         self.assertIn("**AC4** 通貨も確認する。 | Needs evidence", report)
@@ -137,12 +143,12 @@ class QualityTest(unittest.TestCase):
         ):
             with self.subTest(incorrect=incorrect):
                 path = self.write("docs/specs/invalid.md", f"AC1: A real requirement.\n{incorrect}")
-                lines, question = quality.report_spec(path, {PASSING_TEST: "passed"})
+                lines, questions = quality.report_spec(path, {PASSING_TEST: "passed"})
                 report = "\n".join(lines)
                 self.assertIn("Evidence unavailable", report)
                 self.assertIn(expected, report)
                 self.assertNotIn("Passing evidence", report)
-                self.assertIn("Its test evidence could not be read", question)
+                self.assertIn("Its evidence or review questions could not be read", questions[0])
 
     def test_ignores_examples_and_selects_multiple_explicit_specs(self):
         self.write("tests/test_sample.py", PASSING_SUITE)
@@ -150,7 +156,8 @@ class QualityTest(unittest.TestCase):
 
 ```markdown
 AC1: Example only.
-## Test evidence
+## Review questions
+- AC1: Should this example be rendered?
 ```
 
 ## Test evidence
@@ -162,6 +169,7 @@ AC1: Example only.
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("**AC1** A numbered criterion. | Passing evidence", run.stdout)
         self.assertIn("**AC1** Already on the base branch. | Needs evidence", run.stdout)
+        self.assertNotIn("Should this example be rendered?", run.stdout)
 
     def test_empty_suite_exits_unsuccessfully(self):
         for tests_directory_exists in (False, True):
@@ -245,6 +253,51 @@ AC1: Example only.
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertIn("Advisory decision — Needs your decision", run.stdout)
                 self.assertIn(reason, run.stdout)
+
+    def test_reports_declared_review_questions_alongside_linked_test_evidence(self):
+        self.write("tests/test_sample.py", PASSING_SUITE)
+        self.write("docs/specs/refunds.md", f"""- AC1: Decide the rounding policy for refunds.
+- AC2: Keep the wording consistent with receipts.
+- AC3: Review the zero-amount case.
+
+## テストの根拠
+
+- AC2: `{PASSING_TEST}`
+- AC3: `test_sample.SampleTest.test_missing`
+
+## レビュー時の確認事項
+
+- AC1: 返金にも同じ丸め方を適用しますか？
+- AC2: レシートと同じ文言でよいですか？
+- AC3: Should zero-amount refunds use the same wording?
+""")
+        self.commit()
+
+        run = self.run_quality("--base", self.base)
+
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Advisory decision — Needs your decision", run.stdout)
+        self.assertIn("**AC1** in <code>docs/specs/refunds.md</code> — 返金にも同じ丸め方を適用しますか？", run.stdout)
+        self.assertIn("**AC1** Decide the rounding policy for refunds. | Needs human review | No test linked", run.stdout)
+        self.assertIn(f"| Needs human review | `{PASSING_TEST}` (passed) | レシートと同じ文言でよいですか？ |", run.stdout)
+        self.assertIn("| Needs evidence | `test_sample.SampleTest.test_missing` (did not run) |", run.stdout)
+        self.assertIn("Should zero-amount refunds use the same wording? The linked tests also need passing evidence.",
+                      run.stdout)
+        self.assertNotIn("Can you verify AC1", run.stdout)
+
+    def test_rejects_invalid_review_question_mappings(self):
+        for items, expected in (
+            ("- AC2: Is the wording approved?\n", "review questions refer to unknown criteria (AC2)"),
+            ("- AC1: \n", "must link a criterion to a review question"),
+            ("- AC1: Ready to ship?\n- AC1: Safe to ship?\n", "repeats the review question for AC1"),
+        ):
+            with self.subTest(items=items):
+                path = self.write("docs/specs/invalid.md", f"- AC1: A real requirement.\n\n## Review questions\n{items}")
+                lines, questions = quality.report_spec(path, {PASSING_TEST: "passed"})
+                report = "\n".join(lines)
+                self.assertIn("Evidence unavailable", report)
+                self.assertIn(expected, report)
+                self.assertEqual(len(questions), 1)
 
 
 if __name__ == "__main__":

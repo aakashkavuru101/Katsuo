@@ -80,6 +80,14 @@ In the spec, add a `## Test evidence` section. Use the exact test ID shown by `u
 
 Japanese specs can use `## テストの根拠`. The report verifies the outcomes of the tests you link. Reviewers still judge whether those tests cover the requirement.
 
+When a criterion also needs a decision from a person, add a section for review questions. Use one question per criterion. Katsuo surfaces the question even when the linked tests pass, and a failed suite still goes to the author first. Japanese specs can use `## レビュー時の確認事項`.
+
+```markdown
+## Review questions
+
+- AC2: Should refunds follow the same rounding rule as purchases?
+```
+
 ## Local code review
 
 Run a standalone read-only review against an approved UTF-8 spec, including Japanese requirements. The reviewer uses Python 3, Git, and a model installed in a local Ollama server. Katsuo is MIT-licensed. Model weights are installed separately under their own licenses.

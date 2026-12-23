@@ -16,8 +16,15 @@ CRITERION_LINE = re.compile(
 )
 CRITERION_ROW = re.compile(rf"^\s*\|\s*({CRITERION})\s*\|\s*(.+?)\s*\|\s*$")
 EVIDENCE_LINE = re.compile(rf"^\s*-\s+({CRITERION}):\s+`([\w.]+)`\s*$")
+QUESTION_LINE = re.compile(rf"^\s*-\s+({CRITERION}):\s+(\S.*)$")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+SPEC_SECTIONS = {
+    "test evidence": "tests",
+    "テストの根拠": "tests",
+    "review questions": "questions",
+    "レビュー時の確認事項": "questions",
+}
 
 
 class EvidenceResult(unittest.TextTestResult):
@@ -84,7 +91,9 @@ def review_scope(base, head):
 def read_spec(path):
     criteria = {}
     links = {}
-    evidence_level = None
+    review_questions = {}
+    section = None
+    section_level = 0
     fence = None
     for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         marker = FENCE.match(line)
@@ -98,18 +107,30 @@ def read_spec(path):
         heading = HEADING.match(line)
         if heading:
             level = len(heading[1])
-            if heading[2].casefold() in {"test evidence", "テストの根拠"}:
-                evidence_level = level
-            elif evidence_level is not None and level <= evidence_level:
-                evidence_level = None
+            new_section = SPEC_SECTIONS.get(heading[2].casefold())
+            if new_section:
+                section, section_level = new_section, level
+            elif level <= section_level:
+                section = None
             continue
-        if evidence_level is not None and line.strip():
+        if not line.strip():
+            continue
+        if section == "tests":
             match = EVIDENCE_LINE.fullmatch(line)
             if not match:
                 raise ValueError(
                     f"line {number} must link a criterion to a test as '- AC1: `module.Class.test_method`'"
                 )
             links.setdefault(match[1], set()).add(match[2])
+        elif section == "questions":
+            match = QUESTION_LINE.fullmatch(line)
+            if not match:
+                raise ValueError(
+                    f"line {number} must link a criterion to a review question as '- AC1: What should we decide?'"
+                )
+            if match[1] in review_questions:
+                raise ValueError(f"line {number} repeats the review question for {match[1]}")
+            review_questions[match[1]] = match[2].strip()
         else:
             match = CRITERION_LINE.fullmatch(line) or CRITERION_ROW.fullmatch(line)
             if match:
@@ -121,7 +142,10 @@ def read_spec(path):
     unknown = links.keys() - criteria.keys()
     if unknown:
         raise ValueError(f"test evidence refers to unknown criteria ({', '.join(sorted(unknown))})")
-    return criteria, links
+    unknown = review_questions.keys() - criteria.keys()
+    if unknown:
+        raise ValueError(f"review questions refer to unknown criteria ({', '.join(sorted(unknown))})")
+    return criteria, links, review_questions
 
 
 def markdown(value):
@@ -132,27 +156,47 @@ def report_spec(path, outcomes):
     label = markdown(path)
     lines = [f"### {label}", ""]
     try:
-        criteria, links = read_spec(path)
+        criteria, links, review_questions = read_spec(path)
     except (OSError, ValueError) as error:
-        question = f"Can you verify the requirements in <code>{label}</code>? Its test evidence could not be read."
-        return [*lines, f"Evidence unavailable. {markdown(error)}", ""], question
-    lines.extend(["| Criterion | Status | Linked tests |", "| --- | --- | --- |"])
+        question = (
+            f"Can you verify the requirements in <code>{label}</code>? Its evidence or review questions could not be read."
+        )
+        return [*lines, f"Evidence unavailable. {markdown(error)}", ""], [question]
+    header = "| Criterion | Status | Linked tests |"
+    separator = "| --- | --- | --- |"
+    if review_questions:
+        header += " Review question |"
+        separator += " --- |"
+    lines.extend([header, separator])
     missing = []
+    questions = []
     for criterion, requirement in criteria.items():
         tests = {name: outcomes.get(name, "did not run") for name in sorted(links.get(criterion, ()))}
+        all_passed = bool(tests) and all(outcome == "passed" for outcome in tests.values())
+        question = markdown(review_questions.get(criterion, ""))
         if "failed" in tests.values():
             status = "Failing evidence"
-        elif tests and all(outcome == "passed" for outcome in tests.values()):
+        elif question and (not tests or all_passed):
+            status = "Needs human review"
+        elif all_passed:
             status = "Passing evidence"
         else:
             status = "Needs evidence"
-            missing.append(criterion)
+            if not question:
+                missing.append(criterion)
         evidence = ", ".join(f"`{name}` ({outcome})" for name, outcome in tests.items())
-        lines.append(f"| **{criterion}** {markdown(requirement)} | {status} | {evidence or 'No test linked'} |")
-    question = None
+        row = f"| **{criterion}** {markdown(requirement)} | {status} | {evidence or 'No test linked'} |"
+        lines.append(f"{row} {question} |" if review_questions else row)
+        if question:
+            request = f"**{criterion}** in <code>{label}</code> — {question}"
+            if status == "Needs evidence":
+                request += " The linked tests also need passing evidence."
+            questions.append(request)
     if missing:
-        question = f"Can you verify {', '.join(missing)} in <code>{label}</code>? Passing linked tests are missing."
-    return [*lines, ""], question
+        questions.append(
+            f"Can you verify {', '.join(missing)} in <code>{label}</code>? Passing linked tests are missing."
+        )
+    return [*lines, ""], questions
 
 
 def advisory_decision(success, tests_run, questions):
@@ -202,10 +246,9 @@ def main():
 
     outcomes = result.outcomes()
     for spec in dict.fromkeys(specs or ()):
-        spec_lines, question = report_spec(spec, outcomes)
+        spec_lines, spec_questions = report_spec(spec, outcomes)
         lines.extend(spec_lines)
-        if question:
-            questions.append(question)
+        questions.extend(spec_questions)
     decision = advisory_decision(success, result.testsRun, questions) if args.base is not None else []
     summary = "\n".join(["## Katsuo acceptance evidence", "", *decision, *lines])
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
