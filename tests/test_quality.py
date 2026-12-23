@@ -273,6 +273,7 @@ AC1: Example only.
         self.git("mv", ".github/workflows/old.yml", "old.yml")
         self.git("rm", "tests/test_old.py", "docs/specs/unchanged.md")
         self.write("quality.py", "# Changed evidence runner\n")
+        self.write("pr_status.py", "# Changed PR decision reader\n")
         self.write("hooks/guard_git.py", "# Changed Git policy\n")
         self.commit()
 
@@ -281,7 +282,7 @@ AC1: Example only.
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("Advisory decision — Needs your decision", run.stdout)
         self.assertIn("changes to CI or Katsuo’s quality controls? <code>.github/workflows/old.yml</code>", run.stdout)
-        self.assertIn("<code>hooks/guard_git.py</code>, <code>quality.py</code>", run.stdout)
+        self.assertIn("<code>hooks/guard_git.py</code>, <code>pr_status.py</code>, <code>quality.py</code>", run.stdout)
         self.assertIn("removal of these specs or test files? <code>docs/specs/unchanged.md</code>", run.stdout)
         self.assertIn("<code>tests/test_old.py</code>", run.stdout)
 

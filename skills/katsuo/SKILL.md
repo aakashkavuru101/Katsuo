@@ -131,7 +131,7 @@ If the repository uses Katsuo's acceptance-evidence report, link each applicable
 
 Push the branch, then `gh pr create` with a body containing: what changed · spec link · ACs checked · tests run · review verdict. Share the link. Never merge.
 
-If the repository provides `pr_status.py`, read the current report after CI runs. For `needs_author_action`, address failing tests within the agreed scope. For `needs_human_decision`, bring the reviewer the specific question with its evidence. Use a current report for those decisions.
+If the repository provides `pr_status.py`, use its top-level `decision` once it returns a current result. For `needs_author_action`, address the failing tests or `blocking_checks` within the agreed scope. For `needs_human_decision`, bring the reviewer the active `review_questions_markdown` with its evidence. When CI is pending, wait for the checks.
 
 No GitHub: leave the work on the branch and summarise.
 
