@@ -30,7 +30,7 @@ class LocalReviewTest(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-             "-c", "core.hooksPath=/dev/null", *args],
+             "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
             stderr=subprocess.PIPE,
         )
 

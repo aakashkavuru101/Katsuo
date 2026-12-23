@@ -19,7 +19,8 @@ def make_repo(branch):
     path = tempfile.mkdtemp()
     subprocess.run(["git", "init", "-q", "-b", branch], cwd=path, check=True)
     subprocess.run(
-        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"],
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t",
+         "commit", "--no-gpg-sign", "-q", "--allow-empty", "-m", "init"],
         cwd=path,
         check=True,
     )

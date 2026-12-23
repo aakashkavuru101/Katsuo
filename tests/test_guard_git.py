@@ -16,6 +16,7 @@ def git(cwd, *args):
 def make_repo(remote="https://github.com/acme/app.git", branch="main"):
     d = tempfile.mkdtemp()
     git(d, "init", "-q", "-b", "main")
+    git(d, "config", "commit.gpgsign", "false")
     git(d, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
     if remote:
         git(d, "remote", "add", "origin", remote)

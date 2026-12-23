@@ -58,6 +58,26 @@ Hard guards — enforced by a hook, not just instructions:
 
 The agent cannot do any of these; a hook blocks it. You still can.
 
+## PR acceptance evidence
+
+Katsuo's GitHub Actions test run puts an acceptance-evidence table in the workflow summary for specs added or changed in a PR. It shows the tested commit and the result of each linked test. Failed or empty test runs fail CI. Missing criterion evidence is advisory.
+
+Run the same check locally against a spec in your working tree.
+
+```bash
+python3 quality.py --spec docs/specs/pr-acceptance-evidence.md
+```
+
+In the spec, add a `## Test evidence` section. Use the exact test ID shown by `unittest` for each link. Repeat a criterion on separate lines to require multiple test results.
+
+```markdown
+## Test evidence
+
+- AC1: `test_pricing.PricingTest.test_rounds_down`
+```
+
+Japanese specs can use `## テストの根拠`. The report verifies the outcomes of the tests you link. Reviewers still judge whether those tests cover the requirement.
+
 ## Local code review
 
 Run a standalone read-only review against an approved UTF-8 spec, including Japanese requirements. The reviewer uses Python 3, Git, and a model installed in a local Ollama server. Katsuo is MIT-licensed. Model weights are installed separately under their own licenses.
