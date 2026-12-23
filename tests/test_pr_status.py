@@ -97,6 +97,14 @@ class CurrentReportTest(unittest.TestCase):
                     result = pr_status.current_report(REPO, NUMBER)
                 self.assertEqual(result["status"], "unavailable")
 
+    def test_withholds_a_proceed_decision_if_the_workflow_later_failed(self):
+        with patch("pr_status.pr_revision", return_value=REVISION), \
+             patch("pr_status.latest_run", return_value=dict(RUN, conclusion="failure")), \
+             patch("pr_status.download_report", return_value=REPORT):
+            result = pr_status.current_report(REPO, NUMBER)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("disagrees with the workflow", result["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

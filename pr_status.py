@@ -68,6 +68,8 @@ def current_report(repo, number):
         or not isinstance(report.get("github"), dict) or not isinstance(report.get("revisions"), dict)
     ):
         return dict(result, status="unavailable", reason="The artifact has an unsupported decision report format.")
+    if (run["conclusion"] == "failure") != (report["decision"] == "needs_author_action"):
+        return dict(result, status="unavailable", reason="The artifact's decision disagrees with the workflow result.")
 
     binding = report["github"]
     revisions = report["revisions"]
