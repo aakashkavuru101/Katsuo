@@ -89,6 +89,9 @@ class QualityTest(unittest.TestCase):
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertEqual(run.stdout, "")
         report = summary.read_text(encoding="utf-8")
+        self.assertIn("Advisory decision — Needs author action", report)
+        self.assertIn("Fix the test suite failures", report)
+        self.assertNotIn("Needs your decision", report)
         self.assertIn(f"Checkout `{head}`.", report)
         self.assertIn("docs/specs/price.md", report)
         self.assertNotIn("unchanged.md", report)
@@ -120,6 +123,7 @@ class QualityTest(unittest.TestCase):
 
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("with working-tree changes", run.stdout)
+        self.assertNotIn("Advisory decision", run.stdout)
         self.assertIn("**AC1** Test for valid amounts. | Needs evidence | No test linked", run.stdout)
         self.assertIn("**AC2** Check edge cases. | Needs evidence", run.stdout)
         self.assertIn("**AC3** Exercise a rounding tie. | Needs evidence", run.stdout)
@@ -133,10 +137,12 @@ class QualityTest(unittest.TestCase):
         ):
             with self.subTest(incorrect=incorrect):
                 path = self.write("docs/specs/invalid.md", f"AC1: A real requirement.\n{incorrect}")
-                report = "\n".join(quality.report_spec(path, {PASSING_TEST: "passed"}))
+                lines, question = quality.report_spec(path, {PASSING_TEST: "passed"})
+                report = "\n".join(lines)
                 self.assertIn("Evidence unavailable", report)
                 self.assertIn(expected, report)
                 self.assertNotIn("Passing evidence", report)
+                self.assertIn("Its test evidence could not be read", question)
 
     def test_ignores_examples_and_selects_multiple_explicit_specs(self):
         self.write("tests/test_sample.py", PASSING_SUITE)
@@ -164,8 +170,81 @@ AC1: Example only.
                     (self.repo / "tests").mkdir()
                 run = self.run_quality("--base", self.base)
                 self.assertEqual(run.returncode, 1, run.stderr)
+                self.assertIn("Advisory decision — Needs author action", run.stdout)
                 self.assertIn("0 tests run", run.stdout)
                 self.assertIn("No added or changed specifications", run.stdout)
+
+    def add_passing_change(self):
+        self.write("tests/test_sample.py", PASSING_SUITE)
+        self.write("docs/specs/price.md", f"""- AC1: Test for valid amounts.
+
+## Test evidence
+
+- AC1: `{PASSING_TEST}`
+""")
+        self.commit()
+
+    def test_would_proceed_with_complete_evidence_on_a_clean_revision(self):
+        self.add_passing_change()
+        run = self.run_quality("--base", self.base)
+
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Advisory decision — Would proceed", run.stdout)
+        self.assertNotIn("Needs your decision", run.stdout)
+
+        self.write("local-notes.txt", "untracked\n")
+        run = self.run_quality("--base", self.base)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Advisory decision — Needs your decision", run.stdout)
+        self.assertIn("rerun from a clean checkout", run.stdout)
+
+    def test_names_the_spec_and_criteria_that_need_review(self):
+        self.add_passing_change()
+        self.write("docs/specs/refunds.md", "- AC1: 返金時の丸め方を確認する。\n")
+        self.write("docs/specs/broken.md", "A spec with no acceptance criteria.\n")
+        self.commit()
+
+        run = self.run_quality("--base", self.base)
+
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Advisory decision — Needs your decision", run.stdout)
+        self.assertIn("Can you verify AC1 in <code>docs/specs/refunds.md</code>?", run.stdout)
+        self.assertIn("Can you verify the requirements in <code>docs/specs/broken.md</code>?", run.stdout)
+        self.assertNotIn("Can you verify AC1 in <code>docs/specs/price.md</code>?", run.stdout)
+        self.assertNotIn("Would proceed", run.stdout)
+
+    def test_escalates_control_changes_and_removed_evidence_even_when_tests_pass(self):
+        self.write(".github/workflows/old.yml", "name: Tests\n")
+        self.write("tests/test_old.py", PASSING_SUITE)
+        base = self.commit()
+        self.add_passing_change()
+        self.git("mv", ".github/workflows/old.yml", "old.yml")
+        self.git("rm", "tests/test_old.py", "docs/specs/unchanged.md")
+        self.write("quality.py", "# Changed evidence runner\n")
+        self.write("hooks/guard_git.py", "# Changed Git policy\n")
+        self.commit()
+
+        run = self.run_quality("--base", base)
+
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Advisory decision — Needs your decision", run.stdout)
+        self.assertIn("changes to CI or Katsuo’s quality controls? <code>.github/workflows/old.yml</code>", run.stdout)
+        self.assertIn("<code>hooks/guard_git.py</code>, <code>quality.py</code>", run.stdout)
+        self.assertIn("removal of these specs or test files? <code>docs/specs/unchanged.md</code>", run.stdout)
+        self.assertIn("<code>tests/test_old.py</code>", run.stdout)
+
+    def test_needs_a_decision_when_spec_or_diff_is_missing(self):
+        self.write("tests/test_sample.py", PASSING_SUITE)
+        self.commit()
+        for base, reason in (
+            (self.base, "whether this change needs an acceptance spec"),
+            ("missing-revision", "could not verify the revision or change scope"),
+        ):
+            with self.subTest(base=base):
+                run = self.run_quality("--base", base)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn("Advisory decision — Needs your decision", run.stdout)
+                self.assertIn(reason, run.stdout)
 
 
 if __name__ == "__main__":

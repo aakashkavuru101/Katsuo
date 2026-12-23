@@ -54,10 +54,31 @@ def git(*args):
     return subprocess.run(["git", *args], capture_output=True, check=True, timeout=15).stdout
 
 
-def changed_specs(base, head):
+def review_scope(base, head):
     base = git("rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").decode("ascii").strip()
-    paths = git("diff", "--name-only", "--diff-filter=ACMR", "-z", base, head, "--", "docs/specs/")
-    return [Path(os.fsdecode(path)) for path in paths.split(b"\0") if path.endswith(b".md")]
+    # A rename still changes the original path, which may be a quality control.
+    changes = git("diff", "--name-status", "--no-renames", "-z", base, head, "--")
+    entries = changes.split(b"\0")
+    specs, controls, removed = [], [], []
+    for status, name in zip(entries[::2], entries[1::2]):
+        path = Path(os.fsdecode(name))
+        directory = path.parts[0]
+        is_spec = path.parts[:2] == ("docs", "specs") and path.suffix == ".md"
+        if status == b"D" and (is_spec or directory == "tests"):
+            removed.append(path)
+        elif is_spec:
+            specs.append(path)
+        if path == Path("quality.py") or path.parts[:2] == (".github", "workflows") or directory == "hooks":
+            controls.append(path)
+
+    questions = []
+    if controls:
+        paths = ", ".join(f"<code>{markdown(path)}</code>" for path in controls)
+        questions.append(f"Can you confirm the changes to CI or Katsuo’s quality controls? {paths}")
+    if removed:
+        paths = ", ".join(f"<code>{markdown(path)}</code>" for path in removed)
+        questions.append(f"Can you confirm the removal of these specs or test files? {paths}")
+    return specs, questions
 
 
 def read_spec(path):
@@ -108,12 +129,15 @@ def markdown(value):
 
 
 def report_spec(path, outcomes):
-    lines = [f"### {markdown(path)}", ""]
+    label = markdown(path)
+    lines = [f"### {label}", ""]
     try:
         criteria, links = read_spec(path)
     except (OSError, ValueError) as error:
-        return [*lines, f"Evidence unavailable. {markdown(error)}", ""]
+        question = f"Can you verify the requirements in <code>{label}</code>? Its test evidence could not be read."
+        return [*lines, f"Evidence unavailable. {markdown(error)}", ""], question
     lines.extend(["| Criterion | Status | Linked tests |", "| --- | --- | --- |"])
+    missing = []
     for criterion, requirement in criteria.items():
         tests = {name: outcomes.get(name, "did not run") for name in sorted(links.get(criterion, ()))}
         if "failed" in tests.values():
@@ -122,9 +146,25 @@ def report_spec(path, outcomes):
             status = "Passing evidence"
         else:
             status = "Needs evidence"
+            missing.append(criterion)
         evidence = ", ".join(f"`{name}` ({outcome})" for name, outcome in tests.items())
         lines.append(f"| **{criterion}** {markdown(requirement)} | {status} | {evidence or 'No test linked'} |")
-    return [*lines, ""]
+    question = None
+    if missing:
+        question = f"Can you verify {', '.join(missing)} in <code>{label}</code>? Passing linked tests are missing."
+    return [*lines, ""], question
+
+
+def advisory_decision(success, tests_run, questions):
+    if not success:
+        action = "Fix the test suite failures and rerun CI." if tests_run else "Restore test execution and rerun CI."
+        return ["**Advisory decision — Needs author action**", "", action, ""]
+    if questions:
+        return ["**Advisory decision — Needs your decision**", "", *(f"- {question}" for question in questions), ""]
+    return [
+        "**Advisory decision — Would proceed**", "",
+        "The suite and all linked tests passed. The changed paths did not trigger additional review rules.", "",
+    ]
 
 
 def main():
@@ -138,26 +178,36 @@ def main():
     result = unittest.TextTestRunner(verbosity=2, resultclass=EvidenceResult).run(suite)
     success = result.wasSuccessful() and result.testsRun > 0
     verdict = "passed" if success else "failed"
-    lines = ["## Katsuo acceptance evidence", "", f"Test suite {verdict} ({result.testsRun} tests run).", ""]
+    lines = [f"Test suite {verdict} ({result.testsRun} tests run).", ""]
+    specs = args.spec
+    questions = []
     try:
         head = git("rev-parse", "HEAD").decode("ascii").strip()
         dirty = git("status", "--porcelain")
         checkout = f"Checkout `{head}`"
         if dirty:
             checkout += " with working-tree changes"
+            questions.append("Can you rerun from a clean checkout so the test run can be tied to the PR revision?")
         lines.extend([f"{checkout}.", ""])
-        specs = changed_specs(args.base, head) if args.base is not None else args.spec
+        if args.base is not None:
+            specs, scope_questions = review_scope(args.base, head)
+            questions.extend(scope_questions)
     except (OSError, subprocess.SubprocessError):
-        specs = args.spec
         lines.extend(["Git revision or diff unavailable.", ""])
+        questions.append("Can you confirm the PR base and rerun? Katsuo could not verify the revision or change scope.")
     else:
         if not specs:
             lines.extend(["No added or changed specifications under `docs/specs/`.", ""])
+            questions.append("Can you confirm whether this change needs an acceptance spec? The diff contains none.")
 
     outcomes = result.outcomes()
     for spec in dict.fromkeys(specs or ()):
-        lines.extend(report_spec(spec, outcomes))
-    summary = "\n".join(lines)
+        spec_lines, question = report_spec(spec, outcomes)
+        lines.extend(spec_lines)
+        if question:
+            questions.append(question)
+    decision = advisory_decision(success, result.testsRun, questions) if args.base is not None else []
+    summary = "\n".join(["## Katsuo acceptance evidence", "", *decision, *lines])
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         try:
