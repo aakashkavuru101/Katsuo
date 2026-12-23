@@ -127,7 +127,7 @@ Fix Blocker and Major findings test-first, then review again. Max 2 rounds; afte
 
 Before opening: all tasks done, full suite green, review verdict PASS.
 
-If the repository uses Katsuo's acceptance-evidence report, link each applicable acceptance criterion to the exact test IDs in the spec. Call out criteria that still need manual verification.
+If the repository uses Katsuo's acceptance-evidence report, link each applicable acceptance criterion to the exact test IDs in the spec. For a decision that needs human judgment, add one focused question in the spec's `## Review questions` section (or `## レビュー時の確認事項` for a Japanese spec), using the criterion ID as in `- AC2: Should refunds follow the same rounding rule as purchases?`.
 
 Push the branch, then `gh pr create` with a body containing: what changed · spec link · ACs checked · tests run · review verdict. Share the link. Never merge.
 
