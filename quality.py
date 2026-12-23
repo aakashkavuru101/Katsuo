@@ -83,7 +83,10 @@ def review_scope(base, head):
             removed.append(path)
         elif is_spec:
             specs[path] = None if status == b"A" else base
-        if path == Path("quality.py") or path.parts[:2] == (".github", "workflows") or directory == "hooks":
+        if (
+            path.as_posix() in {"quality.py", "pr_status.py"}
+            or path.parts[:2] == (".github", "workflows") or directory == "hooks"
+        ):
             controls.append(path)
 
     questions = []

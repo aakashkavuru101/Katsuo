@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import json
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -23,9 +24,15 @@ REPORT = {
     },
     "revisions": {"head": "test-merge", "base": "base-head", "working_tree_dirty": False},
 }
+PASSING_CHECK = {"name": "Tests", "bucket": "pass"}
 
 
 class CurrentReportTest(unittest.TestCase):
+    def setUp(self):
+        checks = patch("pr_status.pr_checks", return_value=[PASSING_CHECK])
+        self.checks = checks.start()
+        self.addCleanup(checks.stop)
+
     def test_returns_current_success_and_author_action_reports(self):
         for conclusion, decision in (("success", "would_proceed"), ("failure", "needs_author_action")):
             with self.subTest(conclusion=conclusion):
@@ -35,6 +42,7 @@ class CurrentReportTest(unittest.TestCase):
                      patch("pr_status.download_report", return_value=report) as download:
                     result = pr_status.current_report(REPO, NUMBER)
                 self.assertEqual(result["status"], "current")
+                self.assertEqual(result["decision"], decision)
                 self.assertEqual(result["report"], report)
                 download.assert_called_once_with(REPO, 123)
 
@@ -104,6 +112,73 @@ class CurrentReportTest(unittest.TestCase):
             result = pr_status.current_report(REPO, NUMBER)
         self.assertEqual(result["status"], "unavailable")
         self.assertIn("disagrees with the workflow", result["reason"])
+
+    def read_with_checks(self, checks, *, decision="would_proceed", conclusion="success"):
+        self.checks.return_value = checks
+        report = dict(REPORT, decision=decision, review_questions_markdown=["Has the preview been approved?"])
+        with patch("pr_status.pr_revision", return_value=REVISION), \
+             patch("pr_status.latest_run", return_value=dict(RUN, conclusion=conclusion)), \
+             patch("pr_status.download_report", return_value=report):
+            return pr_status.current_report(REPO, NUMBER)
+
+    def test_failed_and_cancelled_checks_route_to_the_author_first(self):
+        pending = {"name": "Preview", "bucket": "pending"}
+        for bucket in ("fail", "cancel"):
+            with self.subTest(bucket=bucket):
+                blocking = {"name": "Integration", "bucket": bucket, "link": "https://example.com/checks/1"}
+                result = self.read_with_checks([PASSING_CHECK, blocking, pending], decision="needs_human_decision")
+
+                self.assertEqual(result["status"], "current")
+                self.assertEqual(result["decision"], "needs_author_action")
+                self.assertEqual(result["blocking_checks"], [blocking])
+                self.assertEqual(result["review_questions_markdown"], [])
+                self.assertEqual(result["report"]["decision"], "needs_human_decision")
+
+    def test_pending_checks_hold_proceed_and_human_decisions(self):
+        pending = {"name": "Preview", "bucket": "pending"}
+        for decision in ("would_proceed", "needs_human_decision"):
+            with self.subTest(decision=decision):
+                result = self.read_with_checks([PASSING_CHECK, pending], decision=decision)
+                self.assertEqual(result["status"], "pending")
+                self.assertNotIn("decision", result)
+                self.assertNotIn("report", result)
+                self.assertEqual(result["blocking_checks"], [pending])
+
+        result = self.read_with_checks([pending], decision="needs_author_action", conclusion="failure")
+        self.assertEqual(result["decision"], "needs_author_action")
+
+    def test_passing_and_skipped_checks_preserve_the_review_questions(self):
+        checks = [PASSING_CHECK, {"name": "Preview", "bucket": "skipping"}]
+        result = self.read_with_checks(checks, decision="needs_human_decision")
+
+        self.assertEqual(result["status"], "current")
+        self.assertEqual(result["decision"], "needs_human_decision")
+        self.assertEqual(result["review_questions_markdown"], ["Has the preview been approved?"])
+        self.assertEqual(result["blocking_checks"], [])
+
+    def test_check_lookup_failure_withholds_the_verdict(self):
+        self.checks.side_effect = ValueError("missing checks")
+        result = self.read_with_checks([])
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("could not verify the current GitHub PR checks", result["reason"])
+        self.assertNotIn("decision", result)
+
+
+class GitHubChecksTest(unittest.TestCase):
+    def test_reads_check_json_even_with_failed_or_pending_exit_status(self):
+        for status, bucket in ((1, "fail"), (8, "pending")):
+            with self.subTest(status=status):
+                checks = [{"name": "CI", "bucket": bucket}]
+                error = subprocess.CalledProcessError(status, "gh", output=json.dumps(checks))
+                with patch("pr_status.gh", side_effect=error) as gh:
+                    self.assertEqual(pr_status.pr_checks(REPO, NUMBER), checks)
+                self.assertEqual(gh.call_args.args[:5], ("pr", "checks", str(NUMBER), "--repo", REPO))
+
+    def test_rejects_missing_or_unknown_check_results(self):
+        for checks in ([], {"bad": True}, [{"bucket": "unknown"}]):
+            with self.subTest(checks=checks), patch("pr_status.gh", return_value=json.dumps(checks)):
+                with self.assertRaises(ValueError):
+                    pr_status.pr_checks(REPO, NUMBER)
 
 
 if __name__ == "__main__":

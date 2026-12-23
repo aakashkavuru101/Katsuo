@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 
 
 DECISIONS = {"would_proceed", "needs_author_action", "needs_human_decision"}
+CHECK_BUCKETS = ("pass", "fail", "pending", "skipping", "cancel")
 
 
 def gh(*args):
@@ -38,6 +39,21 @@ def download_report(repo, run_id):
     with TemporaryDirectory() as folder:
         gh("run", "download", str(run_id), "--repo", repo, "--name", "katsuo-decision", "--dir", folder)
         return json.loads((Path(folder) / "katsuo-decision.json").read_text(encoding="utf-8"))
+
+
+def pr_checks(repo, number):
+    try:
+        output = gh("pr", "checks", str(number), "--repo", repo, "--json", "bucket,state,name,workflow,link")
+    except subprocess.CalledProcessError as error:
+        if error.returncode not in {1, 8} or not error.stdout:
+            raise
+        output = error.stdout
+    checks = json.loads(output)
+    if not isinstance(checks, list) or not checks or any(
+        not isinstance(check, dict) or check.get("bucket") not in CHECK_BUCKETS for check in checks
+    ):
+        raise ValueError("GitHub did not provide recognizable PR check results.")
+    return checks
 
 
 def current_report(repo, number):
@@ -82,6 +98,10 @@ def current_report(repo, number):
     ):
         return dict(result, status="stale", reason="The artifact does not match the current PR revision and run attempt.")
 
+    try:
+        checks = pr_checks(repo, number)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return dict(result, status="unavailable", reason="Katsuo could not verify the current GitHub PR checks.")
     if pr_revision(repo, number) != start:
         return dict(result, status="stale", reason="The pull request changed while Katsuo was reading its report.")
     latest = latest_run(repo, number, source_head)
@@ -90,7 +110,21 @@ def current_report(repo, number):
     ):
         return dict(result, status="stale", reason="The current workflow run changed while Katsuo was reading its report.")
 
-    return dict(result, status="current", report=report)
+    failed = [check for check in checks if check["bucket"] in {"fail", "cancel"}]
+    pending = [check for check in checks if check["bucket"] == "pending"]
+    decision = report["decision"]
+    if failed:
+        decision = "needs_author_action"
+    elif pending and decision != "needs_author_action":
+        return dict(
+            result, status="pending", reason="GitHub PR checks are still in progress.",
+            checks=checks, blocking_checks=pending,
+        )
+    questions = report.get("review_questions_markdown", []) if decision == "needs_human_decision" else []
+    return dict(
+        result, status="current", decision=decision, checks=checks, blocking_checks=failed,
+        review_questions_markdown=questions, report=report,
+    )
 
 
 def main():

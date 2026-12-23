@@ -82,7 +82,9 @@ With the GitHub CLI signed in, read the current decision for an open PR from the
 python3 pr_status.py 123
 ```
 
-The command exits successfully when it returns a current report, including a report that asks the author to fix CI. Pending, stale, or unavailable evidence returns its status and reason as JSON with an unsuccessful exit. The current report is identified by the source head, tested merge revision, base revision, and workflow attempt.
+The command returns the current report only after checking the source head, tested merge revision, base revision, and workflow attempt. Pending, stale, or unavailable evidence returns its status and reason as JSON with an unsuccessful exit.
+
+Use the top-level `decision` to route work. Any reported GitHub check that failed or was cancelled sends the PR to the author with `blocking_checks`. Pending checks defer review or proceeding. Passing and skipped checks leave Katsuo's verdict in effect. The nested `report` contains Katsuo's original test evidence, and the top-level `review_questions_markdown` contains the questions that currently need a person.
 
 In the spec, add a `## Test evidence` section. Use the exact test ID shown by `unittest` for each link. Repeat a criterion on separate lines to require multiple test results.
 
