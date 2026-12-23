@@ -127,6 +127,8 @@ Fix Blocker and Major findings test-first, then review again. Max 2 rounds; afte
 
 Before opening: all tasks done, full suite green, review verdict PASS.
 
+If the repository uses Katsuo's acceptance-evidence report, link each applicable acceptance criterion to the exact test IDs in the spec. Call out criteria that still need manual verification.
+
 Push the branch, then `gh pr create` with a body containing: what changed · spec link · ACs checked · tests run · review verdict. Share the link. Never merge.
 
 No GitHub: leave the work on the branch and summarise.

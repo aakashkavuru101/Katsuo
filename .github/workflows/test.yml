@@ -12,4 +12,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - run: python3 -m unittest discover -s tests -v
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test and report acceptance evidence
+        if: github.event_name == 'pull_request'
+        env:
+          KATSUO_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 quality.py --base="$KATSUO_PR_BASE"
+      - name: Test pushed changes
+        if: github.event_name == 'push'
+        run: python3 -m unittest discover -s tests -v

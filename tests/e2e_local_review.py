@@ -23,7 +23,7 @@ def main():
         spec.write_text(f"# 表示仕様\n\n- AC1. {REQUIREMENT}\n", encoding="utf-8")
 
         git = ["git", "-c", "user.name=Katsuo Smoke", "-c", "user.email=smoke@example.com",
-               "-c", "core.hooksPath=/dev/null", "-C", directory]
+               "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-C", directory]
         subprocess.run([*git, "init", "-q"], check=True)
         code.write_text("def display_price(amount):\n    return amount\n", encoding="utf-8")
         subprocess.run([*git, "add", "price.py"], check=True)
