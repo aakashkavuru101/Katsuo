@@ -7,25 +7,42 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from urllib.parse import urlencode
 
 
 DECISIONS = {"would_proceed", "needs_author_action", "needs_human_decision"}
 CHECK_BUCKETS = ("pass", "fail", "pending", "skipping", "cancel")
+REQUEST_TIMEOUT = 30
 
 
-def gh(*args):
-    return subprocess.run(["gh", *args], capture_output=True, encoding="utf-8", check=True, timeout=30).stdout
+class WatchDeadlineExpired(Exception):
+    """The watch deadline elapsed during a GitHub request."""
 
 
-def pr_revision(repo, number):
-    pull = json.loads(gh("api", f"repos/{repo}/pulls/{number}"))
+def gh(*args, deadline=None):
+    remaining = deadline - monotonic() if deadline is not None else REQUEST_TIMEOUT
+    if remaining <= 0:
+        raise WatchDeadlineExpired
+    try:
+        return subprocess.run(
+            ["gh", *args], capture_output=True, encoding="utf-8", check=True, timeout=min(REQUEST_TIMEOUT, remaining),
+        ).stdout
+    except subprocess.TimeoutExpired as error:
+        if deadline is not None and remaining <= REQUEST_TIMEOUT:
+            raise WatchDeadlineExpired from error
+        raise
+
+
+def pr_revision(repo, number, *, deadline=None):
+    pull = json.loads(gh("api", f"repos/{repo}/pulls/{number}", deadline=deadline))
     return pull["state"], pull["head"]["sha"], pull["base"]["sha"], pull["merge_commit_sha"]
 
 
-def latest_run(repo, number, source_head):
+def latest_run(repo, number, source_head, *, deadline=None):
     query = urlencode({"event": "pull_request", "head_sha": source_head, "per_page": 100})
-    pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/actions/workflows/test.yml/runs?{query}"))
+    endpoint = f"repos/{repo}/actions/workflows/test.yml/runs?{query}"
+    pages = json.loads(gh("api", "--paginate", "--slurp", endpoint, deadline=deadline))
     runs = (
         run for page in pages for run in page["workflow_runs"]
         if run["head_sha"] == source_head and (
@@ -35,15 +52,20 @@ def latest_run(repo, number, source_head):
     return max(runs, key=lambda run: run["run_number"], default=None)
 
 
-def download_report(repo, run_id):
+def download_report(repo, run_id, *, deadline=None):
     with TemporaryDirectory() as folder:
-        gh("run", "download", str(run_id), "--repo", repo, "--name", "katsuo-decision", "--dir", folder)
+        gh(
+            "run", "download", str(run_id), "--repo", repo, "--name", "katsuo-decision", "--dir", folder,
+            deadline=deadline,
+        )
         return json.loads((Path(folder) / "katsuo-decision.json").read_text(encoding="utf-8"))
 
 
-def pr_checks(repo, number):
+def pr_checks(repo, number, *, deadline=None):
     try:
-        output = gh("pr", "checks", str(number), "--repo", repo, "--json", "bucket,state,name,workflow,link")
+        output = gh(
+            "pr", "checks", str(number), "--repo", repo, "--json", "bucket,state,name,workflow,link", deadline=deadline,
+        )
     except subprocess.CalledProcessError as error:
         if error.returncode not in {1, 8} or not error.stdout:
             raise
@@ -56,14 +78,14 @@ def pr_checks(repo, number):
     return checks
 
 
-def current_report(repo, number):
+def current_report(repo, number, *, deadline=None):
     result = {"repository": repo, "pull_request": number}
-    start = pr_revision(repo, number)
+    start = pr_revision(repo, number, deadline=deadline)
     state, source_head, base, merge = start
     if state != "open":
         return dict(result, status="unavailable", reason="The pull request is closed.")
 
-    run = latest_run(repo, number, source_head)
+    run = latest_run(repo, number, source_head, deadline=deadline)
     if run is None:
         return dict(result, status="pending", reason="No Katsuo workflow run exists for the current PR head.")
     result["run_url"] = run["html_url"]
@@ -75,7 +97,7 @@ def current_report(repo, number):
         return dict(result, status="unavailable", reason="GitHub has not provided a test merge revision.")
 
     try:
-        report = download_report(repo, run["id"])
+        report = download_report(repo, run["id"], deadline=deadline)
     except (OSError, ValueError, subprocess.SubprocessError):
         return dict(result, status="unavailable", reason="The latest run has no readable Katsuo decision artifact.")
     if (
@@ -99,12 +121,12 @@ def current_report(repo, number):
         return dict(result, status="stale", reason="The artifact does not match the current PR revision and run attempt.")
 
     try:
-        checks = pr_checks(repo, number)
+        checks = pr_checks(repo, number, deadline=deadline)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return dict(result, status="unavailable", reason="Katsuo could not verify the current GitHub PR checks.")
-    if pr_revision(repo, number) != start:
+    if pr_revision(repo, number, deadline=deadline) != start:
         return dict(result, status="stale", reason="The pull request changed while Katsuo was reading its report.")
-    latest = latest_run(repo, number, source_head)
+    latest = latest_run(repo, number, source_head, deadline=deadline)
     if latest is None or (latest["id"], latest["run_attempt"], latest["status"]) != (
         run["id"], run["run_attempt"], "completed"
     ):
@@ -127,20 +149,55 @@ def current_report(repo, number):
     )
 
 
+def timed_out(result):
+    return dict(
+        result, status="timeout", reason="Timed out waiting for a current PR decision.",
+        last_status=result.get("status"), last_reason=result.get("reason"),
+    )
+
+
+def watch_report(repo, number, *, deadline, interval):
+    result = {"repository": repo, "pull_request": number}
+    while monotonic() < deadline:
+        try:
+            result = current_report(repo, number, deadline=deadline)
+        except WatchDeadlineExpired:
+            break
+        if result["status"] not in {"pending", "stale"}:
+            return result
+        remaining = deadline - monotonic()
+        if remaining > 0:
+            sleep(min(interval, remaining))
+    return timed_out(result)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("number", type=int, help="GitHub pull request number")
     parser.add_argument("--repo", help="GitHub OWNER/REPO (defaults to this checkout's repository)")
+    parser.add_argument("--watch", action="store_true", help="Wait through pending or stale reports")
+    parser.add_argument("--timeout", type=int, help="Watch limit in seconds (default 300)")
+    parser.add_argument("--interval", type=int, help="Seconds between watch retries (default 5)")
     args = parser.parse_args()
     if args.number < 1:
         parser.error("the pull request number must be positive")
+    if not args.watch and (args.timeout is not None or args.interval is not None):
+        parser.error("--timeout and --interval require --watch")
+    if any(value is not None and value < 1 for value in (args.timeout, args.interval)):
+        parser.error("--timeout and --interval must be positive")
+    deadline = monotonic() + (args.timeout or 300) if args.watch else None
     repo = args.repo
     try:
         if repo is None:
-            repo = gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
+            repo = gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner", deadline=deadline).strip()
         if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", repo) or repo.split("/")[1] in {".", ".."}:
             parser.error("--repo must be a GitHub OWNER/REPO")
-        result = current_report(repo, args.number)
+        if deadline is None:
+            result = current_report(repo, args.number)
+        else:
+            result = watch_report(repo, args.number, deadline=deadline, interval=args.interval or 5)
+    except WatchDeadlineExpired:
+        result = timed_out({"repository": repo, "pull_request": args.number})
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         reason = getattr(error, "stderr", None) or str(error)
         result = {"repository": repo, "pull_request": args.number, "status": "unavailable", "reason": reason.strip()}
