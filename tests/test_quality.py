@@ -356,6 +356,90 @@ class Unexpected(unittest.TestCase):
             self.assertIn(message, run.stderr)
             self.assertNotIn(message, run.stdout)
 
+    def test_needs_review_when_a_passing_spec_loses_existing_evidence(self):
+        self.write("tests/test_sample.py", PASSING_SUITE + """
+    def test_refund(self):
+        self.assertEqual(int(3.5), 3)
+""")
+        retained = f"""- AC1: Round purchases down.
+- AC3: Review the receipt wording.
+
+## Test evidence
+
+- AC1: `{PASSING_TEST}`
+- AC3: `{PASSING_TEST}`
+"""
+        self.write("docs/specs/prices.md", "- AC2: Accept refunds.\n" + retained + """- AC1: `test_sample.SampleTest.test_refund`
+- AC2: `test_sample.SampleTest.test_refund`
+
+## Review questions
+
+- AC3: Is this wording clear on the receipt?
+""")
+        base = self.commit()
+        self.write("docs/specs/prices.md", retained)
+        self.commit()
+
+        run = self.run_quality("--base", base)
+
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Advisory decision — Needs your decision", run.stdout)
+        self.assertIn(f"Compared with base `{base}`.", run.stdout)
+        self.assertIn("removed criteria in <code>docs/specs/prices.md</code>? AC2.", run.stdout)
+        self.assertIn("removed test links in <code>docs/specs/prices.md</code>? AC1 ", run.stdout)
+        self.assertIn("AC1 (<code>test_sample.SampleTest.test_refund</code>)", run.stdout)
+        self.assertNotIn("AC2 (<code>test_sample.SampleTest.test_refund</code>)", run.stdout)
+        self.assertIn("removed review questions in <code>docs/specs/prices.md</code>? AC3.", run.stdout)
+        self.assertEqual(run.stdout.count("| Passing evidence |"), 2)
+
+    def test_allows_added_evidence_and_compares_committed_spec_versions(self):
+        self.write("tests/test_sample.py", PASSING_SUITE + """
+    def test_refund(self):
+        self.assertEqual(int(3.5), 3)
+""")
+        original = f"""- AC1: Round purchases down.
+
+## Test evidence
+
+- AC1: `{PASSING_TEST}`
+"""
+        self.write("docs/specs/prices.md", original)
+        base = self.commit()
+        self.write("docs/specs/prices.md", original + "- AC1: `test_sample.SampleTest.test_refund`\n")
+        self.commit()
+
+        run = self.run_quality("--base", base)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Advisory decision — Would proceed", run.stdout)
+
+        self.write("docs/specs/prices.md", "- AC1: Uncommitted requirement with no evidence.\n")
+        run = self.run_quality("--base", base)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("rerun from a clean checkout", run.stdout)
+        self.assertIn("Round purchases down. | Passing evidence", run.stdout)
+        self.assertNotIn("Uncommitted requirement", run.stdout)
+        self.assertNotIn("removed test links", run.stdout)
+
+    def test_needs_review_when_the_base_evidence_cannot_be_read(self):
+        path = self.write("docs/specs/prices.md", "- AC1: An old requirement.\n")
+        path.write_bytes(b"\xff")
+        base = self.commit()
+        self.write("tests/test_sample.py", PASSING_SUITE)
+        self.write("docs/specs/prices.md", f"""- AC1: A supported requirement.
+
+## Test evidence
+
+- AC1: `{PASSING_TEST}`
+""")
+        self.commit()
+
+        run = self.run_quality("--base", base)
+
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Advisory decision — Needs your decision", run.stdout)
+        self.assertIn("compare <code>docs/specs/prices.md</code> with the base revision", run.stdout)
+        self.assertIn("A supported requirement. | Passing evidence", run.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

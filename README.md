@@ -64,6 +64,8 @@ Katsuo's GitHub Actions test run puts an acceptance-evidence table in the workfl
 
 The PR report begins with an advisory decision. **Would proceed** means the suite and all linked tests passed for a clean checkout and the diff triggered no additional review rules. **Needs author action** covers a failed or empty test run. **Needs your decision** names the evidence gap or change that needs review, including changes to CI workflows, Git hooks, or the evidence runner, and removals of specs or test files. Approval and merge stay with the reviewer.
 
+For an edited spec, Katsuo compares the two committed versions. Removed criteria, linked tests, and review questions are called out even when the rest of the evidence passes.
+
 When CI needs author action, the report lists the failing tests, any linked acceptance criteria, and commands to rerun the tests locally. The CI test log contains the full failure details.
 
 Use `--base main` on a feature branch to preview the PR report. Use `--spec` to inspect test evidence for a spec in your working tree.
