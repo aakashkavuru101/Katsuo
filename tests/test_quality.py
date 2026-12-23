@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -58,8 +59,9 @@ class QualityTest(unittest.TestCase):
     def test_reports_passing_failing_and_missing_evidence_on_pr_revision(self):
         self.write("tests/test_sample.py", PASSING_SUITE + """
     def test_bad_subtest(self):
-        with self.subTest(amount=1.5):
-            self.assertEqual(round(1.5), 1)
+        for amount in (1.5, 3.5):
+            with self.subTest(amount=amount):
+                self.assertEqual(round(amount), int(amount))
 
     def test_skip_subtest(self):
         with self.subTest(amount=1.5):
@@ -86,6 +88,12 @@ class QualityTest(unittest.TestCase):
 
 - AC2: 返金にも同じ丸め方を適用しますか？
 """)
+        self.write("docs/specs/refunds.md", """- AC1: Keep refund rounding consistent with purchases.
+
+## Test evidence
+
+- AC1: `test_sample.SampleTest.test_bad_subtest`
+""")
         head = self.commit()
         summary = self.repo / "summary.md"
         run = self.run_quality("--base", self.base, summary=str(summary))
@@ -95,6 +103,17 @@ class QualityTest(unittest.TestCase):
         report = summary.read_text(encoding="utf-8")
         self.assertIn("Advisory decision — Needs author action", report)
         self.assertIn("Fix the test suite failures", report)
+        self.assertEqual(report.count("<code>test_sample.SampleTest.test_bad_subtest</code> — Assertion failure."), 1)
+        self.assertIn("Linked criteria <code>docs/specs/price.md</code> (AC2), <code>docs/specs/refunds.md</code> (AC1).",
+                      report)
+        command = "python3 -m unittest discover -s tests -v -k test_sample.SampleTest.test_bad_subtest"
+        self.assertIn(f"Rerun locally with `{command}`.", report)
+        rerun = subprocess.run(
+            [sys.executable, *shlex.split(command)[1:]], cwd=self.repo, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(rerun.returncode, 1, rerun.stderr)
+        self.assertIn("Ran 1 test", rerun.stderr)
+        self.assertNotIn("test_passing", rerun.stderr)
         self.assertNotIn("Needs your decision", report)
         self.assertNotIn("**AC2** in <code>docs/specs/price.md</code>", report)
         self.assertIn(f"Checkout `{head}`.", report)
@@ -143,7 +162,7 @@ class QualityTest(unittest.TestCase):
         ):
             with self.subTest(incorrect=incorrect):
                 path = self.write("docs/specs/invalid.md", f"AC1: A real requirement.\n{incorrect}")
-                lines, questions = quality.report_spec(path, {PASSING_TEST: "passed"})
+                lines, questions, _ = quality.report_spec(path, {PASSING_TEST: "passed"})
                 report = "\n".join(lines)
                 self.assertIn("Evidence unavailable", report)
                 self.assertIn(expected, report)
@@ -179,6 +198,9 @@ AC1: Example only.
                 run = self.run_quality("--base", self.base)
                 self.assertEqual(run.returncode, 1, run.stderr)
                 self.assertIn("Advisory decision — Needs author action", run.stdout)
+                self.assertIn("Restore test execution", run.stdout)
+                self.assertIn("Run the full suite locally with `python3 -m unittest discover -s tests -v`.", run.stdout)
+                self.assertNotIn("Rerun locally with", run.stdout)
                 self.assertIn("0 tests run", run.stdout)
                 self.assertIn("No added or changed specifications", run.stdout)
 
@@ -293,11 +315,46 @@ AC1: Example only.
         ):
             with self.subTest(items=items):
                 path = self.write("docs/specs/invalid.md", f"- AC1: A real requirement.\n\n## Review questions\n{items}")
-                lines, questions = quality.report_spec(path, {PASSING_TEST: "passed"})
+                lines, questions, _ = quality.report_spec(path, {PASSING_TEST: "passed"})
                 report = "\n".join(lines)
                 self.assertIn("Evidence unavailable", report)
                 self.assertIn(expected, report)
                 self.assertEqual(len(questions), 1)
+
+    def test_author_report_handles_errors_without_test_methods_and_unexpected_successes(self):
+        self.write("tests/test_fixtures.py", """import unittest
+
+
+class BrokenFixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise RuntimeError('fixture details in the test log')
+
+    def test_never_ran(self):
+        pass
+
+
+class Unexpected(unittest.TestCase):
+    @unittest.expectedFailure
+    def test_passes(self):
+        self.assertTrue(True)
+""")
+        self.write("tests/test_import.py", "raise ImportError('import details in the test log')\n")
+        self.commit()
+
+        run = self.run_quality("--base", self.base)
+
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("Advisory decision — Needs author action", run.stdout)
+        self.assertIn("<code>setUpClass (test_fixtures.BrokenFixture)</code> — Test or fixture error.", run.stdout)
+        self.assertIn("<code>unittest.loader._FailedTest.test_import</code> — Test or fixture error.", run.stdout)
+        self.assertIn("<code>test_fixtures.Unexpected.test_passes</code> — Unexpected success.", run.stdout)
+        self.assertEqual(run.stdout.count("Rerun locally with"), 1)
+        self.assertIn("-k test_fixtures.Unexpected.test_passes", run.stdout)
+        self.assertIn("Run the full suite locally", run.stdout)
+        for message in ("fixture details in the test log", "import details in the test log"):
+            self.assertIn(message, run.stderr)
+            self.assertNotIn(message, run.stdout)
 
 
 if __name__ == "__main__":

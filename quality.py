@@ -5,6 +5,7 @@ from html import escape
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -19,6 +20,7 @@ EVIDENCE_LINE = re.compile(rf"^\s*-\s+({CRITERION}):\s+`([\w.]+)`\s*$")
 QUESTION_LINE = re.compile(rf"^\s*-\s+({CRITERION}):\s+(\S.*)$")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+TEST_COMMAND = "python3 -m unittest discover -s tests -v"
 SPEC_SECTIONS = {
     "test evidence": "tests",
     "テストの根拠": "tests",
@@ -31,7 +33,6 @@ class EvidenceResult(unittest.TextTestResult):
     def __init__(self, *args):
         super().__init__(*args)
         self.passed = set()
-        self.failed_subtests = set()
         self.skipped_tests = set()
 
     def addSuccess(self, test):
@@ -42,17 +43,22 @@ class EvidenceResult(unittest.TextTestResult):
         super().addSkip(test, reason)
         self.skipped_tests.add(getattr(test, "test_case", test).id())
 
-    def addSubTest(self, test, subtest, err):
-        super().addSubTest(test, subtest, err)
-        if err is not None:
-            self.failed_subtests.add(test.id())
+    def failed_tests(self):
+        failed = {}
+        for label, tests in (
+            ("Assertion failure", [test for test, _ in self.failures]),
+            ("Test or fixture error", [test for test, _ in self.errors]),
+            ("Unexpected success", self.unexpectedSuccesses),
+        ):
+            for test in tests:
+                parent = getattr(test, "test_case", test)
+                failed.setdefault(parent.id(), set()).add(label)
+        return failed
 
-    def outcomes(self):
+    def outcomes(self, failed):
         outcomes = dict.fromkeys(self.passed, "passed")
         outcomes.update(dict.fromkeys(self.skipped_tests, "skipped"))
         outcomes.update((test.id(), "expected failure") for test, _ in self.expectedFailures)
-        failed = self.failed_subtests | {test.id() for test, _ in self.failures + self.errors}
-        failed.update(test.id() for test in self.unexpectedSuccesses)
         outcomes.update(dict.fromkeys(failed, "failed"))
         return outcomes
 
@@ -161,7 +167,7 @@ def report_spec(path, outcomes):
         question = (
             f"Can you verify the requirements in <code>{label}</code>? Its evidence or review questions could not be read."
         )
-        return [*lines, f"Evidence unavailable. {markdown(error)}", ""], [question]
+        return [*lines, f"Evidence unavailable. {markdown(error)}", ""], [question], {}
     header = "| Criterion | Status | Linked tests |"
     separator = "| --- | --- | --- |"
     if review_questions:
@@ -170,12 +176,16 @@ def report_spec(path, outcomes):
     lines.extend([header, separator])
     missing = []
     questions = []
+    failed_criteria = {}
     for criterion, requirement in criteria.items():
         tests = {name: outcomes.get(name, "did not run") for name in sorted(links.get(criterion, ()))}
         all_passed = bool(tests) and all(outcome == "passed" for outcome in tests.values())
         question = markdown(review_questions.get(criterion, ""))
-        if "failed" in tests.values():
+        failures = [name for name, outcome in tests.items() if outcome == "failed"]
+        if failures:
             status = "Failing evidence"
+            for name in failures:
+                failed_criteria.setdefault(name, []).append(criterion)
         elif question and (not tests or all_passed):
             status = "Needs human review"
         elif all_passed:
@@ -196,13 +206,31 @@ def report_spec(path, outcomes):
         questions.append(
             f"Can you verify {', '.join(missing)} in <code>{label}</code>? Passing linked tests are missing."
         )
-    return [*lines, ""], questions
+    return [*lines, ""], questions, failed_criteria
 
 
-def advisory_decision(success, tests_run, questions):
+def author_actions(failed, affected):
+    action = "Fix the test suite failures and rerun CI." if failed else "Restore test execution and rerun CI."
+    lines = ["**Advisory decision — Needs author action**", "", action, ""]
+    for name, kinds in sorted(failed.items()):
+        details = f"- <code>{markdown(name)}</code> — {', '.join(sorted(kinds))}."
+        if name in affected:
+            details += f" Linked criteria {', '.join(affected[name])}."
+        lines.append(details)
+        # Discovery and fixture errors have no test method to filter on.
+        if not name.startswith("unittest.loader._FailedTest.") and all(
+            part.isidentifier() for part in name.split(".")
+        ):
+            lines.append(f"  - Rerun locally with `{TEST_COMMAND} -k {shlex.quote(name)}`.")
+    if failed:
+        lines.append("")
+    lines.extend([f"Run the full suite locally with `{TEST_COMMAND}`.", ""])
+    return lines
+
+
+def advisory_decision(success, failed, affected, questions):
     if not success:
-        action = "Fix the test suite failures and rerun CI." if tests_run else "Restore test execution and rerun CI."
-        return ["**Advisory decision — Needs author action**", "", action, ""]
+        return author_actions(failed, affected)
     if questions:
         return ["**Advisory decision — Needs your decision**", "", *(f"- {question}" for question in questions), ""]
     return [
@@ -244,12 +272,16 @@ def main():
             lines.extend(["No added or changed specifications under `docs/specs/`.", ""])
             questions.append("Can you confirm whether this change needs an acceptance spec? The diff contains none.")
 
-    outcomes = result.outcomes()
+    failed = result.failed_tests()
+    outcomes = result.outcomes(failed)
+    affected = {}
     for spec in dict.fromkeys(specs or ()):
-        spec_lines, spec_questions = report_spec(spec, outcomes)
+        spec_lines, spec_questions, failed_criteria = report_spec(spec, outcomes)
         lines.extend(spec_lines)
         questions.extend(spec_questions)
-    decision = advisory_decision(success, result.testsRun, questions) if args.base is not None else []
+        for name, criteria in failed_criteria.items():
+            affected.setdefault(name, []).append(f"<code>{markdown(spec)}</code> ({', '.join(criteria)})")
+    decision = advisory_decision(success, failed, affected, questions) if args.base is not None else []
     summary = "\n".join(["## Katsuo acceptance evidence", "", *decision, *lines])
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
