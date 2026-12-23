@@ -2,12 +2,14 @@
 
 import argparse
 from html import escape
+import json
 import os
 from pathlib import Path
 import re
 import shlex
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 import unittest
 
 
@@ -20,7 +22,7 @@ EVIDENCE_LINE = re.compile(rf"^\s*-\s+({CRITERION}):\s+`([\w.]+)`\s*$")
 QUESTION_LINE = re.compile(rf"^\s*-\s+({CRITERION}):\s+(\S.*)$")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-TEST_COMMAND = "python3 -m unittest discover -s tests -v"
+TEST_COMMAND = ("python3", "-m", "unittest", "discover", "-s", "tests", "-v")
 SPEC_SECTIONS = {
     "test evidence": "tests",
     "テストの根拠": "tests",
@@ -194,13 +196,15 @@ def evidence_removals(path, base, current):
 def report_spec(path, outcomes, *, base=None, head=None):
     label = markdown(path)
     lines = [f"### {label}", ""]
+    evidence = {"path": path.as_posix(), "error": None, "criteria": []}
     try:
         current = read_spec(path, head)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         question = (
             f"Can you verify the requirements in <code>{label}</code>? Its evidence or review questions could not be read."
         )
-        return [*lines, f"Evidence unavailable. {markdown(error)}", ""], [question], {}
+        evidence["error"] = str(error)
+        return [*lines, f"Evidence unavailable. {markdown(error)}", ""], [question], evidence
     criteria, links, review_questions = current
     header = "| Criterion | Status | Linked tests |"
     separator = "| --- | --- | --- |"
@@ -210,16 +214,12 @@ def report_spec(path, outcomes, *, base=None, head=None):
     lines.extend([header, separator])
     missing = []
     questions = evidence_removals(path, base, current) if base is not None else []
-    failed_criteria = {}
     for criterion, requirement in criteria.items():
         tests = {name: outcomes.get(name, "did not run") for name in sorted(links.get(criterion, ()))}
         all_passed = bool(tests) and all(outcome == "passed" for outcome in tests.values())
         question = markdown(review_questions.get(criterion, ""))
-        failures = [name for name, outcome in tests.items() if outcome == "failed"]
-        if failures:
+        if "failed" in tests.values():
             status = "Failing evidence"
-            for name in failures:
-                failed_criteria.setdefault(name, []).append(criterion)
         elif question and (not tests or all_passed):
             status = "Needs human review"
         elif all_passed:
@@ -228,8 +228,13 @@ def report_spec(path, outcomes, *, base=None, head=None):
             status = "Needs evidence"
             if not question:
                 missing.append(criterion)
-        evidence = ", ".join(f"`{name}` ({outcome})" for name, outcome in tests.items())
-        row = f"| **{criterion}** {markdown(requirement)} | {status} | {evidence or 'No test linked'} |"
+        evidence["criteria"].append({
+            "id": criterion, "requirement": requirement, "status": status.lower().replace(" ", "_"),
+            "tests": {name: outcome.replace(" ", "_") for name, outcome in tests.items()},
+            "review_question": review_questions.get(criterion),
+        })
+        linked = ", ".join(f"`{name}` ({outcome})" for name, outcome in tests.items())
+        row = f"| **{criterion}** {markdown(requirement)} | {status} | {linked or 'No test linked'} |"
         lines.append(f"{row} {question} |" if review_questions else row)
         if question:
             request = f"**{criterion}** in <code>{label}</code> — {question}"
@@ -240,32 +245,53 @@ def report_spec(path, outcomes, *, base=None, head=None):
         questions.append(
             f"Can you verify {', '.join(missing)} in <code>{label}</code>? Passing linked tests are missing."
         )
-    return [*lines, ""], questions, failed_criteria
+    return [*lines, ""], questions, evidence
 
 
-def author_actions(failed, affected):
-    action = "Fix the test suite failures and rerun CI." if failed else "Restore test execution and rerun CI."
-    lines = ["**Advisory decision — Needs author action**", "", action, ""]
+def failure_details(failed, affected):
+    failures = []
     for name, kinds in sorted(failed.items()):
-        details = f"- <code>{markdown(name)}</code> — {', '.join(sorted(kinds))}."
-        if name in affected:
-            details += f" Linked criteria {', '.join(affected[name])}."
-        lines.append(details)
         # Discovery and fixture errors have no test method to filter on.
+        rerun = None
         if not name.startswith("unittest.loader._FailedTest.") and all(
             part.isidentifier() for part in name.split(".")
         ):
-            lines.append(f"  - Rerun locally with `{TEST_COMMAND} -k {shlex.quote(name)}`.")
-    if failed:
+            rerun = [*TEST_COMMAND, "-k", name]
+        failures.append({
+            "test_id": name, "kinds": sorted(kinds), "rerun_args": rerun,
+            "linked_criteria": [
+                {"spec": path, "criteria": criteria} for path, criteria in affected.get(name, {}).items()
+            ],
+        })
+    return failures
+
+
+def author_actions(failures):
+    action = "Fix the test suite failures and rerun CI." if failures else "Restore test execution and rerun CI."
+    lines = ["**Advisory decision — Needs author action**", "", action, ""]
+    for failure in failures:
+        details = f"- <code>{markdown(failure['test_id'])}</code> — {', '.join(failure['kinds'])}."
+        linked = [
+            f"<code>{markdown(item['spec'])}</code> ({', '.join(item['criteria'])})"
+            for item in failure["linked_criteria"]
+        ]
+        if linked:
+            details += f" Linked criteria {', '.join(linked)}."
+        lines.append(details)
+        if failure["rerun_args"]:
+            lines.append(f"  - Rerun locally with `{shlex.join(failure['rerun_args'])}`.")
+    if failures:
         lines.append("")
-    lines.extend([f"Run the full suite locally with `{TEST_COMMAND}`.", ""])
+    lines.extend([f"Run the full suite locally with `{shlex.join(TEST_COMMAND)}`.", ""])
     return lines
 
 
-def advisory_decision(success, failed, affected, questions):
-    if not success:
-        return author_actions(failed, affected)
-    if questions:
+def decision_lines(decision, failures, questions):
+    if decision is None:
+        return []
+    if decision == "needs_author_action":
+        return author_actions(failures)
+    if decision == "needs_human_decision":
         return ["**Advisory decision — Needs your decision**", "", *(f"- {question}" for question in questions), ""]
     return [
         "**Advisory decision — Would proceed**", "",
@@ -273,11 +299,25 @@ def advisory_decision(success, failed, affected, questions):
     ]
 
 
+def write_json(path, report):
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
+            temporary = Path(output.name)
+            json.dump(report, output, indent=2)
+            output.write("\n")
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--spec", type=Path, action="append", help="Spec file to report on (repeatable)")
     selection.add_argument("--base", help="Select specs added or changed between this Git revision and HEAD")
+    parser.add_argument("--json-report", type=Path, help="Also write a machine-readable report to this file")
     args = parser.parse_args()
 
     suite = unittest.defaultTestLoader.discover("tests") if Path("tests").is_dir() else unittest.TestSuite()
@@ -286,11 +326,11 @@ def main():
     verdict = "passed" if success else "failed"
     lines = [f"Test suite {verdict} ({result.testsRun} tests run).", ""]
     specs = dict.fromkeys(args.spec or ())
-    head_revision = None
+    head = base = dirty = None
     questions = []
     try:
         head = git("rev-parse", "HEAD").decode("ascii").strip()
-        dirty = git("status", "--porcelain")
+        dirty = bool(git("status", "--porcelain"))
         checkout = f"Checkout `{head}`"
         if dirty:
             checkout += " with working-tree changes"
@@ -298,7 +338,6 @@ def main():
         lines.extend([f"{checkout}.", ""])
         if args.base is not None:
             base, specs, scope_questions = review_scope(args.base, head)
-            head_revision = head
             lines.extend([f"Compared with base `{base}`.", ""])
             questions.extend(scope_questions)
     except (OSError, subprocess.SubprocessError):
@@ -312,14 +351,25 @@ def main():
     failed = result.failed_tests()
     outcomes = result.outcomes(failed)
     affected = {}
+    spec_reports = []
     for spec, previous in specs.items():
-        spec_lines, spec_questions, failed_criteria = report_spec(spec, outcomes, base=previous, head=head_revision)
+        spec_lines, spec_questions, evidence = report_spec(spec, outcomes, base=previous, head=head if base else None)
         lines.extend(spec_lines)
         questions.extend(spec_questions)
-        for name, criteria in failed_criteria.items():
-            affected.setdefault(name, []).append(f"<code>{markdown(spec)}</code> ({', '.join(criteria)})")
-    decision = advisory_decision(success, failed, affected, questions) if args.base is not None else []
-    summary = "\n".join(["## Katsuo acceptance evidence", "", *decision, *lines])
+        spec_reports.append(evidence)
+        for criterion in evidence["criteria"]:
+            for name in failed.keys() & criterion["tests"].keys():
+                affected.setdefault(name, {}).setdefault(evidence["path"], []).append(criterion["id"])
+    failures = failure_details(failed, affected)
+    decision = None
+    if args.base is not None:
+        if not success:
+            decision = "needs_author_action"
+        elif questions:
+            decision = "needs_human_decision"
+        else:
+            decision = "would_proceed"
+    summary = "\n".join(["## Katsuo acceptance evidence", "", *decision_lines(decision, failures, questions), *lines])
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         try:
@@ -330,6 +380,22 @@ def main():
             print(summary)
     else:
         print(summary)
+    if args.json_report is not None:
+        try:
+            write_json(args.json_report, {
+                "schema_version": 1,
+                "decision": decision,
+                "revisions": {"head": head, "base": base, "working_tree_dirty": dirty},
+                "suite": {
+                    "passed": success, "tests_run": result.testsRun, "failures": failures,
+                    "rerun_args": TEST_COMMAND,
+                },
+                "review_questions_markdown": questions if decision == "needs_human_decision" else [],
+                "specs": spec_reports,
+            })
+        except OSError as error:
+            print(f"Katsuo: could not write the JSON report ({error}).", file=sys.stderr)
+            return 1
     return 0 if success else 1
 
 

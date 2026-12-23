@@ -1,5 +1,6 @@
 """Exercise Katsuo's PR evidence report with real Git commits and unittest runs."""
 
+import json
 import os
 from pathlib import Path
 import shlex
@@ -96,7 +97,8 @@ class QualityTest(unittest.TestCase):
 """)
         head = self.commit()
         summary = self.repo / "summary.md"
-        run = self.run_quality("--base", self.base, summary=str(summary))
+        artifact = self.repo / "decision.json"
+        run = self.run_quality("--base", self.base, "--json-report", str(artifact), summary=str(summary))
 
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertEqual(run.stdout, "")
@@ -127,6 +129,19 @@ class QualityTest(unittest.TestCase):
         self.assertIn("`test_sample.SampleTest.test_skip_subtest` (skipped)", report)
         self.assertIn("**AC4** 通貨も確認する。 | Needs evidence", report)
         self.assertIn("`test_sample.SampleTest.test_missing` (did not run)", report)
+        machine = json.loads(artifact.read_text(encoding="utf-8"))
+        self.assertEqual(machine["schema_version"], 1)
+        self.assertEqual(machine["decision"], "needs_author_action")
+        self.assertEqual(machine["revisions"], {"head": head, "base": self.base, "working_tree_dirty": False})
+        self.assertFalse(machine["suite"]["passed"])
+        self.assertEqual(machine["review_questions_markdown"], [])
+        failure, = machine["suite"]["failures"]
+        self.assertEqual(failure["test_id"], "test_sample.SampleTest.test_bad_subtest")
+        self.assertEqual(failure["rerun_args"], shlex.split(command))
+        self.assertEqual(failure["linked_criteria"], [
+            {"spec": "docs/specs/price.md", "criteria": ["AC2"]},
+            {"spec": "docs/specs/refunds.md", "criteria": ["AC1"]},
+        ])
 
     def test_missing_evidence_is_advisory_with_a_passing_suite(self):
         self.write("tests/test_sample.py", PASSING_SUITE + """
@@ -216,11 +231,17 @@ AC1: Example only.
 
     def test_would_proceed_with_complete_evidence_on_a_clean_revision(self):
         self.add_passing_change()
-        run = self.run_quality("--base", self.base)
+        artifact = self.repo / "decision.json"
+        run = self.run_quality("--base", self.base, "--json-report", str(artifact))
 
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("Advisory decision — Would proceed", run.stdout)
         self.assertNotIn("Needs your decision", run.stdout)
+        machine = json.loads(artifact.read_text(encoding="utf-8"))
+        self.assertEqual(machine["decision"], "would_proceed")
+        self.assertTrue(machine["suite"]["passed"])
+        self.assertEqual(machine["specs"][0]["criteria"][0]["status"], "passing_evidence")
+        artifact.unlink()
 
         self.write("local-notes.txt", "untracked\n")
         run = self.run_quality("--base", self.base)
@@ -295,7 +316,8 @@ AC1: Example only.
 """)
         self.commit()
 
-        run = self.run_quality("--base", self.base)
+        artifact = self.repo / "decision.json"
+        run = self.run_quality("--base", self.base, "--json-report", str(artifact))
 
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("Advisory decision — Needs your decision", run.stdout)
@@ -306,6 +328,32 @@ AC1: Example only.
         self.assertIn("Should zero-amount refunds use the same wording? The linked tests also need passing evidence.",
                       run.stdout)
         self.assertNotIn("Can you verify AC1", run.stdout)
+        machine = json.loads(artifact.read_text(encoding="utf-8"))
+        self.assertEqual(machine["decision"], "needs_human_decision")
+        self.assertEqual(len(machine["review_questions_markdown"]), 3)
+        criteria = machine["specs"][0]["criteria"]
+        self.assertEqual(criteria[0]["review_question"], "返金にも同じ丸め方を適用しますか？")
+        self.assertEqual(criteria[1]["tests"], {PASSING_TEST: "passed"})
+        self.assertEqual(criteria[2]["tests"], {"test_sample.SampleTest.test_missing": "did_not_run"})
+
+    def test_explicit_spec_json_has_no_decision_and_write_errors_fail(self):
+        self.add_passing_change()
+        artifact = self.repo / "decision.json"
+        artifact.write_text("old content\n", encoding="utf-8")
+        args = ("--spec", "docs/specs/price.md", "--json-report")
+        run = self.run_quality(*args, str(artifact))
+
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("Advisory decision", run.stdout)
+        machine = json.loads(artifact.read_text(encoding="utf-8"))
+        self.assertIsNone(machine["decision"])
+        self.assertIsNone(machine["revisions"]["base"])
+        self.assertEqual(machine["specs"][0]["path"], "docs/specs/price.md")
+
+        run = self.run_quality(*args, str(self.repo / "missing-directory" / "decision.json"))
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("could not write the JSON report", run.stderr)
+        self.assertIn("Test suite passed", run.stdout)
 
     def test_rejects_invalid_review_question_mappings(self):
         for items, expected in (

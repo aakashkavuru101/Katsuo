@@ -74,6 +74,8 @@ Use `--base main` on a feature branch to preview the PR report. Use `--spec` to 
 python3 quality.py --spec docs/specs/pr-acceptance-evidence.md
 ```
 
+For coding agents and scripts, add `--json-report /tmp/katsuo-decision.json`. GitHub uploads the same report as the `katsuo-decision` artifact on PR runs, including test failures. See the [report format](docs/specs/pr-decision-json.md#report-format).
+
 In the spec, add a `## Test evidence` section. Use the exact test ID shown by `unittest` for each link. Repeat a criterion on separate lines to require multiple test results.
 
 ```markdown
