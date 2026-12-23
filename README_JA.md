@@ -74,6 +74,8 @@ PR レポートの冒頭に、Katsuo の推奨判断が表示されます。**Wo
 python3 quality.py --spec docs/specs/pr-acceptance-evidence.md
 ```
 
+エージェントやスクリプトから利用する場合は `--json-report /tmp/katsuo-decision.json` を追加します。GitHub Actions では、テストが失敗した場合も PR の実行結果から `katsuo-decision` アーティファクトをダウンロードできます。[JSON の形式](docs/specs/pr-decision-json.md#report-format)を参照してください。
+
 仕様書に `## テストの根拠` を追加し、`unittest` が表示するテスト ID を記入します。1 つの条件に複数のテストを対応づける場合は、同じ条件 ID を別々の行に記入します。
 
 ```markdown
