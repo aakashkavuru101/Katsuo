@@ -62,7 +62,9 @@ The agent cannot do any of these; a hook blocks it. You still can.
 
 Katsuo's GitHub Actions test run puts an acceptance-evidence table in the workflow summary for specs added or changed in a PR. It shows the tested commit and the result of each linked test. Failed or empty test runs fail CI. Missing criterion evidence is advisory.
 
-Run the same check locally against a spec in your working tree.
+The PR report begins with an advisory decision. **Would proceed** means the suite and all linked tests passed for a clean checkout and the diff triggered no additional review rules. **Needs author action** covers a failed or empty test run. **Needs your decision** names the evidence gap or change that needs review, including changes to CI workflows, Git hooks, or the evidence runner, and removals of specs or test files. Approval and merge stay with the reviewer.
+
+Use `--base main` on a feature branch to preview the PR report. Use `--spec` to inspect test evidence for a spec in your working tree.
 
 ```bash
 python3 quality.py --spec docs/specs/pr-acceptance-evidence.md
