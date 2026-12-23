@@ -72,7 +72,7 @@ def review_scope(base, head):
     # A rename still changes the original path, which may be a quality control.
     changes = git("diff", "--name-status", "--no-renames", "-z", base, head, "--")
     entries = changes.split(b"\0")
-    specs, controls, removed = [], [], []
+    specs, controls, removed = {}, [], []
     for status, name in zip(entries[::2], entries[1::2]):
         path = Path(os.fsdecode(name))
         directory = path.parts[0]
@@ -80,7 +80,7 @@ def review_scope(base, head):
         if status == b"D" and (is_spec or directory == "tests"):
             removed.append(path)
         elif is_spec:
-            specs.append(path)
+            specs[path] = None if status == b"A" else base
         if path == Path("quality.py") or path.parts[:2] == (".github", "workflows") or directory == "hooks":
             controls.append(path)
 
@@ -91,17 +91,21 @@ def review_scope(base, head):
     if removed:
         paths = ", ".join(f"<code>{markdown(path)}</code>" for path in removed)
         questions.append(f"Can you confirm the removal of these specs or test files? {paths}")
-    return specs, questions
+    return base, specs, questions
 
 
-def read_spec(path):
+def read_spec(path, revision=None):
+    if revision is None:
+        contents = path.read_text(encoding="utf-8-sig")
+    else:
+        contents = git("cat-file", "blob", f"{revision}:{path.as_posix()}").decode("utf-8-sig")
     criteria = {}
     links = {}
     review_questions = {}
     section = None
     section_level = 0
     fence = None
-    for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+    for number, line in enumerate(contents.splitlines(), 1):
         marker = FENCE.match(line)
         if fence:
             if marker and marker[1].startswith(fence) and not marker[2].strip():
@@ -158,16 +162,46 @@ def markdown(value):
     return escape(str(value)).replace("\n", " ").replace("|", "&#124;")
 
 
-def report_spec(path, outcomes):
+def evidence_removals(path, base, current):
+    label = f"<code>{markdown(path)}</code>"
+    try:
+        old_criteria, old_links, old_questions = read_spec(path, base)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return [f"Can you compare {label} with the base revision? Katsuo could not read its previous evidence."]
+
+    criteria, links, review_questions = current
+    questions = []
+    removed_criteria = [criterion for criterion in old_criteria if criterion not in criteria]
+    if removed_criteria:
+        questions.append(f"Can you confirm the removed criteria in {label}? {', '.join(removed_criteria)}.")
+
+    removed_links = []
+    for criterion, tests in old_links.items():
+        if criterion in criteria:
+            removed_tests = sorted(tests - links.get(criterion, set()))
+            if removed_tests:
+                names = ", ".join(f"<code>{name}</code>" for name in removed_tests)
+                removed_links.append(f"{criterion} ({names})")
+    if removed_links:
+        questions.append(f"Can you confirm the removed test links in {label}? {', '.join(removed_links)}.")
+
+    cleared = [criterion for criterion in old_questions if criterion in criteria and criterion not in review_questions]
+    if cleared:
+        questions.append(f"Can you confirm the removed review questions in {label}? {', '.join(cleared)}.")
+    return questions
+
+
+def report_spec(path, outcomes, *, base=None, head=None):
     label = markdown(path)
     lines = [f"### {label}", ""]
     try:
-        criteria, links, review_questions = read_spec(path)
-    except (OSError, ValueError) as error:
+        current = read_spec(path, head)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         question = (
             f"Can you verify the requirements in <code>{label}</code>? Its evidence or review questions could not be read."
         )
         return [*lines, f"Evidence unavailable. {markdown(error)}", ""], [question], {}
+    criteria, links, review_questions = current
     header = "| Criterion | Status | Linked tests |"
     separator = "| --- | --- | --- |"
     if review_questions:
@@ -175,7 +209,7 @@ def report_spec(path, outcomes):
         separator += " --- |"
     lines.extend([header, separator])
     missing = []
-    questions = []
+    questions = evidence_removals(path, base, current) if base is not None else []
     failed_criteria = {}
     for criterion, requirement in criteria.items():
         tests = {name: outcomes.get(name, "did not run") for name in sorted(links.get(criterion, ()))}
@@ -251,7 +285,8 @@ def main():
     success = result.wasSuccessful() and result.testsRun > 0
     verdict = "passed" if success else "failed"
     lines = [f"Test suite {verdict} ({result.testsRun} tests run).", ""]
-    specs = args.spec
+    specs = dict.fromkeys(args.spec or ())
+    head_revision = None
     questions = []
     try:
         head = git("rev-parse", "HEAD").decode("ascii").strip()
@@ -262,7 +297,9 @@ def main():
             questions.append("Can you rerun from a clean checkout so the test run can be tied to the PR revision?")
         lines.extend([f"{checkout}.", ""])
         if args.base is not None:
-            specs, scope_questions = review_scope(args.base, head)
+            base, specs, scope_questions = review_scope(args.base, head)
+            head_revision = head
+            lines.extend([f"Compared with base `{base}`.", ""])
             questions.extend(scope_questions)
     except (OSError, subprocess.SubprocessError):
         lines.extend(["Git revision or diff unavailable.", ""])
@@ -275,8 +312,8 @@ def main():
     failed = result.failed_tests()
     outcomes = result.outcomes(failed)
     affected = {}
-    for spec in dict.fromkeys(specs or ()):
-        spec_lines, spec_questions, failed_criteria = report_spec(spec, outcomes)
+    for spec, previous in specs.items():
+        spec_lines, spec_questions, failed_criteria = report_spec(spec, outcomes, base=previous, head=head_revision)
         lines.extend(spec_lines)
         questions.extend(spec_questions)
         for name, criteria in failed_criteria.items():
