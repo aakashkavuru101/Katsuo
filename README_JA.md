@@ -76,6 +76,14 @@ python3 quality.py --spec docs/specs/pr-acceptance-evidence.md
 
 エージェントやスクリプトから利用する場合は `--json-report /tmp/katsuo-decision.json` を追加します。GitHub Actions では、テストが失敗した場合も PR の実行結果から `katsuo-decision` アーティファクトをダウンロードできます。[JSON の形式](docs/specs/pr-decision-json.md#report-format)を参照してください。
 
+GitHub CLI でログインした状態で、作業リポジトリからオープン中の PR の判定を取得できます。
+
+```bash
+python3 pr_status.py 123
+```
+
+現在の PR に対応するレポートを取得できた場合は、CI の修正が必要な場合でもコマンドは正常終了します。CI が実行中、レポートが古い、または取得できない場合は、理由を JSON で出力して異常終了します。PR の先端、テスト用マージコミット、ベースコミット、ワークフローの実行回を照合します。
+
 仕様書に `## テストの根拠` を追加し、`unittest` が表示するテスト ID を記入します。1 つの条件に複数のテストを対応づける場合は、同じ条件 ID を別々の行に記入します。
 
 ```markdown

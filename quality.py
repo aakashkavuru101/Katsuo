@@ -312,12 +312,24 @@ def write_json(path, report):
             temporary.unlink(missing_ok=True)
 
 
+def github_run(event_path):
+    event = json.loads(event_path.read_text(encoding="utf-8"))
+    return {
+        "repository": event["repository"]["full_name"],
+        "pull_request": event["number"],
+        "source_head": event["pull_request"]["head"]["sha"],
+        "run_id": int(os.environ["GITHUB_RUN_ID"]),
+        "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--spec", type=Path, action="append", help="Spec file to report on (repeatable)")
     selection.add_argument("--base", help="Select specs added or changed between this Git revision and HEAD")
     parser.add_argument("--json-report", type=Path, help="Also write a machine-readable report to this file")
+    parser.add_argument("--github-event", type=Path, help="GitHub Actions PR event for binding the JSON to its run")
     args = parser.parse_args()
 
     suite = unittest.defaultTestLoader.discover("tests") if Path("tests").is_dir() else unittest.TestSuite()
@@ -385,6 +397,7 @@ def main():
             write_json(args.json_report, {
                 "schema_version": 1,
                 "decision": decision,
+                "github": github_run(args.github_event) if args.github_event is not None else None,
                 "revisions": {"head": head, "base": base, "working_tree_dirty": dirty},
                 "suite": {
                     "passed": success, "tests_run": result.testsRun, "failures": failures,
@@ -393,7 +406,7 @@ def main():
                 "review_questions_markdown": questions if decision == "needs_human_decision" else [],
                 "specs": spec_reports,
             })
-        except OSError as error:
+        except (OSError, ValueError, KeyError, TypeError) as error:
             print(f"Katsuo: could not write the JSON report ({error}).", file=sys.stderr)
             return 1
     return 0 if success else 1

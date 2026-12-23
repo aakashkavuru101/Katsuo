@@ -20,13 +20,16 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           KATSUO_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 quality.py --base="$KATSUO_PR_BASE" --json-report "$RUNNER_TEMP/katsuo-decision.json"
+        run: >-
+          python3 quality.py --base="$KATSUO_PR_BASE"
+          --json-report "$RUNNER_TEMP/katsuo-decision.json" --github-event "$GITHUB_EVENT_PATH"
       - name: Upload Katsuo decision report
         if: ${{ !cancelled() && (steps.evidence.outcome == 'success' || steps.evidence.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: katsuo-decision
           path: ${{ runner.temp }}/katsuo-decision.json
+          overwrite: true
           if-no-files-found: error
       - name: Test pushed changes
         if: github.event_name == 'push'
