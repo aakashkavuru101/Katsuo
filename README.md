@@ -84,6 +84,8 @@ python3 pr_status.py 123
 
 The command returns the current report only after checking the source head, tested merge revision, base revision, and workflow attempt. Pending, stale, or unavailable evidence returns its status and reason as JSON with an unsuccessful exit.
 
+Add `--watch` to wait through pending or stale reports. It checks every five seconds by default and prints one final JSON result. Use `--timeout` and `--interval` to change the wait limit and interval in seconds. The default limit is 300 seconds. A timeout includes the last observed status and reason.
+
 Use the top-level `decision` to route work. Any reported GitHub check that failed or was cancelled sends the PR to the author with `blocking_checks`. Pending checks defer review or proceeding. Passing and skipped checks leave Katsuo's verdict in effect. The nested `report` contains Katsuo's original test evidence, and the top-level `review_questions_markdown` contains the questions that currently need a person.
 
 In the spec, add a `## Test evidence` section. Use the exact test ID shown by `unittest` for each link. Repeat a criterion on separate lines to require multiple test results.

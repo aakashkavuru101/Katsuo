@@ -1,6 +1,8 @@
 """Check current PR decisions against GitHub metadata and artifacts."""
 
+from contextlib import redirect_stdout
 from copy import deepcopy
+from io import StringIO
 import json
 import subprocess
 import unittest
@@ -44,7 +46,7 @@ class CurrentReportTest(unittest.TestCase):
                 self.assertEqual(result["status"], "current")
                 self.assertEqual(result["decision"], decision)
                 self.assertEqual(result["report"], report)
-                download.assert_called_once_with(REPO, 123)
+                download.assert_called_once_with(REPO, 123, deadline=None)
 
     def test_prefers_the_latest_run_for_the_commit_and_pr(self):
         pending = dict(RUN, id=124, run_number=21, status="queued", pull_requests=[])
@@ -179,6 +181,75 @@ class GitHubChecksTest(unittest.TestCase):
             with self.subTest(checks=checks), patch("pr_status.gh", return_value=json.dumps(checks)):
                 with self.assertRaises(ValueError):
                     pr_status.pr_checks(REPO, NUMBER)
+
+
+class WatchReportTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = 0
+        clock = patch("pr_status.monotonic", side_effect=lambda: self.clock)
+        clock.start()
+        self.addCleanup(clock.stop)
+        pause = patch("pr_status.sleep", side_effect=self.advance)
+        self.sleep = pause.start()
+        self.addCleanup(pause.stop)
+
+    def advance(self, seconds):
+        self.clock += seconds
+
+    def test_waits_through_pending_and_stale_until_a_current_decision(self):
+        pending = {"status": "pending", "reason": "Checks are running."}
+        stale = {"status": "stale", "reason": "The run changed."}
+        ready = {"status": "current", "decision": "needs_human_decision"}
+        with patch("pr_status.current_report", side_effect=[pending, stale, ready]) as report:
+            result = pr_status.watch_report(REPO, NUMBER, deadline=10, interval=2)
+
+        self.assertEqual(result, ready)
+        self.assertEqual(self.clock, 4)
+        self.assertEqual(report.call_count, 3)
+        report.assert_called_with(REPO, NUMBER, deadline=10)
+
+    def test_returns_author_action_or_unavailable_without_waiting(self):
+        for ready in ({"status": "current", "decision": "needs_author_action"}, {"status": "unavailable"}):
+            with self.subTest(ready=ready), patch("pr_status.current_report", return_value=ready) as report:
+                self.assertEqual(pr_status.watch_report(REPO, NUMBER, deadline=10, interval=2), ready)
+                report.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_timeout_preserves_the_last_observation_without_an_active_decision(self):
+        pending = {"status": "pending", "reason": "Checks are running.", "blocking_checks": [{"name": "CI"}]}
+        with patch("pr_status.current_report", return_value=pending) as report:
+            result = pr_status.watch_report(REPO, NUMBER, deadline=3, interval=2)
+
+        self.assertEqual(result["status"], "timeout")
+        self.assertEqual(result["last_status"], "pending")
+        self.assertEqual(result["last_reason"], pending["reason"])
+        self.assertEqual(result["blocking_checks"], pending["blocking_checks"])
+        self.assertNotIn("decision", result)
+        self.assertEqual(self.clock, 3)
+        self.assertEqual(report.call_count, 2)
+
+    def test_requests_respect_the_remaining_watch_budget(self):
+        self.clock = 7
+        failure = subprocess.TimeoutExpired("gh", 3)
+        with patch("pr_status.subprocess.run", side_effect=failure) as run:
+            with self.assertRaises(pr_status.WatchDeadlineExpired):
+                pr_status.gh("api", "endpoint", deadline=10)
+            self.assertEqual(run.call_args.kwargs["timeout"], 3)
+        with patch("pr_status.subprocess.run") as run:
+            with self.assertRaises(pr_status.WatchDeadlineExpired):
+                pr_status.gh("api", "endpoint", deadline=7)
+            run.assert_not_called()
+
+    def test_watch_cli_prints_only_the_final_json_and_returns_its_exit_status(self):
+        for result, expected in (({"status": "current", "decision": "would_proceed"}, 0), ({"status": "timeout"}, 1)):
+            with self.subTest(result=result):
+                args = ["pr_status.py", str(NUMBER), "--repo", REPO, "--watch", "--timeout", "10", "--interval", "2"]
+                output = StringIO()
+                with patch("pr_status.sys.argv", args), patch("pr_status.watch_report", return_value=result) as watch:
+                    with redirect_stdout(output):
+                        self.assertEqual(pr_status.main(), expected)
+                self.assertEqual(json.loads(output.getvalue()), result)
+                watch.assert_called_once_with(REPO, NUMBER, deadline=10, interval=2)
 
 
 if __name__ == "__main__":
