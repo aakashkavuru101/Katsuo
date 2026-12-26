@@ -207,6 +207,40 @@ class LocalReviewTest(unittest.TestCase):
                 self.assertEqual((status, stdout, requests), (1, "", []))
                 self.assertIn(expected, errors)
 
+    def test_auto_context_reads_only_direct_tracked_python_imports(self):
+        package = Path("pricing")
+        package.mkdir()
+        (package / "__init__.py").write_text("")
+        (package / "helper.py").write_text("import indirect\n# 履歴\n", encoding="utf-8")
+        Path("indirect.py").write_text("# two hops\n")
+        Path("local_rule.py").write_text("# tracked rule\n")
+        self.git("add", "pricing", "local_rule.py", "indirect.py")
+        self.git("commit", "-qm", "add helpers", "--only", "--", "pricing", "local_rule.py", "indirect.py")
+        (package / "helper.py").write_text("# unstaged helper\n")
+        Path("hidden.py").write_text("# untracked\n")
+        (package / "change.py").write_text("from .helper import amount\nimport local_rule, hidden, decimal\n")
+        self.git("add", "pricing/change.py")
+        status, _, errors, requests = self.run_review(CLOUD_OFF, reply([]), extra_args=("--auto-context",))
+
+        self.assertEqual((status, errors), (0, ""))
+        payload = json.loads(requests[1].kwargs["body"])
+        self.assertEqual(json.loads(payload["messages"][1]["content"])["supporting_files"], {
+            "pricing/helper.py": "import indirect\n# 履歴\n", "local_rule.py": "# tracked rule\n",
+        })
+
+    def test_inferred_context_yields_to_the_review_payload_limit(self):
+        Path("helper.py").write_text("# " + "h" * 1500 + "\n")
+        self.git("add", "helper.py")
+        self.git("commit", "-qm", "add helper", "--only", "--", "helper.py")
+        Path("price.py").write_text("import helper\n# " + "x" * 11000 + "\n")
+        self.git("add", "price.py")
+        status, stdout, errors, requests = self.run_review(CLOUD_OFF, reply([]), extra_args=("--auto-context",))
+
+        self.assertEqual((status, errors), (0, ""))
+        self.assertEqual(json.loads(stdout), {"findings": []})
+        payload = json.loads(requests[1].kwargs["body"])
+        self.assertNotIn("supporting_files", json.loads(payload["messages"][1]["content"]))
+
 
 if __name__ == "__main__":
     unittest.main()

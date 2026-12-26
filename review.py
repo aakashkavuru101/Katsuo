@@ -1,5 +1,6 @@
 """Review Git changes against a specification with local Ollama inference."""
 import argparse
+import ast
 from http.client import HTTPConnection, HTTPException
 import json
 import os
@@ -12,6 +13,8 @@ import sys
 
 MAX_INPUT_BYTES = 12_000
 MAX_CONTEXT_BYTES = 3_000
+MAX_IMPORT_SOURCE_BYTES = 64_000
+MAX_INFERRED_FILES = 8
 MAX_BATCHES = 12
 CHANGED_LINE_ID = re.compile(r"^[+-]\[(\d+)\] ", re.MULTILINE)
 FINDING_PROPERTIES = {
@@ -67,6 +70,21 @@ def review_diff(base, head=None):
     )
 
 
+def git_blob(path, head, limit):
+    source = f"{head}:{path}" if head is not None else f":0:{path}"
+    try:
+        blob = git("rev-parse", "--verify", "--end-of-options", source).decode("ascii").strip()
+        if int(git("cat-file", "-s", blob)) > limit:
+            raise ValueError(f"Git file exceeds {limit:,} bytes: {path}.")
+        return git("cat-file", "blob", blob)
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"Review context is unavailable in the selected Git revision: {path}.") from error
+
+
+def context_size(files):
+    return len(json.dumps(files, ensure_ascii=False).encode("utf-8"))
+
+
 def supporting_files(paths, head):
     files = {}
     for name in paths:
@@ -76,20 +94,59 @@ def supporting_files(paths, head):
         path = path.as_posix()
         if path in files:
             continue
-        source = f"{head}:{path}" if head is not None else f":0:{path}"
-        try:
-            blob = git("rev-parse", "--verify", "--end-of-options", source).decode("ascii").strip()
-            size = int(git("cat-file", "-s", blob))
-            if size > MAX_CONTEXT_BYTES:
-                raise ValueError(f"Review context exceeds {MAX_CONTEXT_BYTES:,} UTF-8 bytes: {path}.")
-            content = git("cat-file", "blob", blob)
-        except subprocess.CalledProcessError as error:
-            raise ValueError(f"Review context is unavailable in the selected Git revision: {path}.") from error
+        content = git_blob(path, head, MAX_CONTEXT_BYTES)
         if b"\0" in content:
             raise ValueError(f"Review context must be UTF-8 text: {path}.")
         files[path] = content.decode("utf-8-sig")
-        if len(json.dumps(files, ensure_ascii=False).encode("utf-8")) > MAX_CONTEXT_BYTES:
+        if context_size(files) > MAX_CONTEXT_BYTES:
             raise ValueError(f"Review context together must fit in {MAX_CONTEXT_BYTES:,} UTF-8 bytes after JSON encoding.")
+    return files
+
+
+def imported_modules(source, path):
+    package = PurePosixPath(path).parts[:-1]
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            yield from (alias.name.replace(".", "/") for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level <= len(package):
+            prefix = package[:len(package) - node.level + 1] if node.level else ()
+            module = "/".join((*prefix, *node.module.split("."))) if node.module else "/".join(prefix)
+            if module:
+                yield module
+                yield from (f"{module}/{alias.name}" for alias in node.names if alias.name != "*")
+
+
+def infer_supporting_files(head, anchors, explicit):
+    paths = dict.fromkeys(location.rsplit(":", 1)[0] for location, _ in anchors.values())
+    python_paths = [path for path in paths if path.endswith(".py")]
+    if not python_paths:
+        return {}
+    tracked = (git("ls-tree", "-r", "--full-tree", "--name-only", "-z", head) if head is not None
+               else git("ls-files", "--cached", "--full-name", "-z", "--", ":/"))
+    tracked = {os.fsdecode(path) for path in tracked.split(b"\0")}
+    candidates = {}
+    for path in python_paths:
+        if path in tracked:
+            try:
+                for module in imported_modules(git_blob(path, head, MAX_IMPORT_SOURCE_BYTES), path):
+                    for candidate in (f"{module}/__init__.py", f"{module}.py"):
+                        if candidate in tracked:
+                            candidates[candidate] = None
+                            break
+            except (ValueError, SyntaxError, subprocess.TimeoutExpired):
+                continue
+    files = {}
+    for path in candidates:
+        if path in paths or path in explicit:
+            continue
+        try:
+            content = supporting_files([path], head)[path]
+        except (ValueError, subprocess.TimeoutExpired):
+            continue
+        if context_size({**explicit, **files, path: content}) <= MAX_CONTEXT_BYTES:
+            files[path] = content
+            if len(files) == MAX_INFERRED_FILES:
+                break
     return files
 
 
@@ -251,9 +308,18 @@ def review_batch(model, requirements, diff, anchors, supporting):
     return grounded
 
 
-def review(model, spec, diff, anchors, supporting=None):
+def review(model, spec, diff, anchors, supporting=None, inferred=None):
     requirements = {number: line for number, line in enumerate(spec.splitlines(), 1) if line.strip()}
     batches = diff_batches(requirements, diff, supporting)
+    if inferred:
+        supporting = dict(supporting or {})
+        for path, content in inferred.items():
+            candidate = {**supporting, path: content}
+            try:
+                candidate_batches = diff_batches(requirements, diff, candidate)
+            except ValueError:
+                continue
+            supporting, batches = candidate, candidate_batches
     findings = []
     for batch in batches:
         batch_ids = map(int, CHANGED_LINE_ID.findall(batch))
@@ -268,6 +334,7 @@ def main(argv=None):
     parser.add_argument("--model", required=True, help="Installed Ollama model tag")
     parser.add_argument("--base", help="Review commits since the merge base of this ref and HEAD")
     parser.add_argument("--context", action="append", default=[], help="Repository-relative supporting file (repeatable)")
+    parser.add_argument("--auto-context", action="store_true", help="Include direct local Python imports as context")
     args = parser.parse_args(argv)
     try:
         with open(args.spec, "rb") as source:
@@ -284,7 +351,9 @@ def main(argv=None):
         annotated_diff, anchors = annotate_diff(diff.decode("utf-8"))
         if not anchors:
             raise ValueError("No text changes to review. Stage the change or choose --base.")
-        report = review(args.model, spec, annotated_diff, anchors, supporting_files(args.context, head))
+        supporting = supporting_files(args.context, head)
+        inferred = infer_supporting_files(head, anchors, supporting) if args.auto_context else None
+        report = review(args.model, spec, annotated_diff, anchors, supporting, inferred)
     except subprocess.CalledProcessError as error:
         print(f"Katsuo: {error.stderr.decode('utf-8', errors='replace').strip()}", file=sys.stderr)
         return 1
