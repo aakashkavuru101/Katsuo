@@ -3,12 +3,15 @@ import argparse
 from http.client import HTTPConnection, HTTPException
 import json
 import os
+import re
 from socket import timeout as SocketTimeout
 import subprocess
 import sys
 
 
 MAX_INPUT_BYTES = 12_000
+MAX_BATCHES = 12
+CHANGED_LINE_ID = re.compile(r"^[+-]\[(\d+)\] ", re.MULTILINE)
 FINDING_PROPERTIES = {
     "requirement_line": {"type": "integer", "minimum": 1},
     "line_id": {"type": "integer", "minimum": 1},
@@ -124,11 +127,46 @@ def ollama(path, payload=None):
     return result
 
 
-def review(model, spec, diff, anchors):
-    requirements = {number: line for number, line in enumerate(spec.splitlines(), 1) if line.strip()}
-    context = json.dumps({"specification": requirements, "diff": diff}, ensure_ascii=False)
-    if len(context.encode("utf-8")) > MAX_INPUT_BYTES:
-        raise ValueError(f"The spec and annotated diff together must fit in {MAX_INPUT_BYTES:,} UTF-8 bytes.")
+def review_context(requirements, diff):
+    return json.dumps({"specification": requirements, "diff": diff}, ensure_ascii=False)
+
+
+def diff_batches(requirements, diff):
+    def fits(text):
+        return len(review_context(requirements, text).encode("utf-8")) <= MAX_INPUT_BYTES
+
+    if fits(diff):
+        return [diff]
+    if not fits(""):
+        raise ValueError(f"The spec alone must fit in {MAX_INPUT_BYTES:,} UTF-8 bytes after JSON encoding.")
+
+    batches = []
+    batch = ""
+    for file in re.split(r"(?m)(?=^diff --git )", diff):
+        header, *hunks = re.split(r"(?m)(?=^@@ )", file)
+        prefix = header
+        for hunk in hunks:
+            if not fits(batch + prefix + hunk):
+                if batch:
+                    batches.append(batch)
+                    if len(batches) >= MAX_BATCHES:
+                        raise ValueError(f"The review exceeds {MAX_BATCHES} batches. Review a smaller change.")
+                batch = ""
+                prefix = header
+                if not fits(prefix + hunk):
+                    raise ValueError(
+                        f"One diff hunk and the spec exceed {MAX_INPUT_BYTES:,} UTF-8 bytes. "
+                        "Stage or commit a smaller change."
+                    )
+            batch += prefix + hunk
+            prefix = ""
+    if batch:
+        batches.append(batch)
+    return batches
+
+
+def review_batch(model, requirements, diff, anchors):
+    context = review_context(requirements, diff)
     cloud = ollama("/api/status").get("cloud")
     if not isinstance(cloud, dict) or cloud.get("disabled") is not True:
         raise ValueError("Start local Ollama with OLLAMA_NO_CLOUD=1 before reviewing code.")
@@ -175,7 +213,18 @@ def review(model, spec, diff, anchors):
                 "requirement": requirements[requirement_line], "location": location,
                 "impact": impact, "evidence": evidence,
             })
-    return {"findings": grounded}
+    return grounded
+
+
+def review(model, spec, diff, anchors):
+    requirements = {number: line for number, line in enumerate(spec.splitlines(), 1) if line.strip()}
+    batches = diff_batches(requirements, diff)
+    findings = []
+    for batch in batches:
+        batch_ids = map(int, CHANGED_LINE_ID.findall(batch))
+        batch_anchors = {line_id: anchors[line_id] for line_id in batch_ids}
+        findings.extend(review_batch(model, requirements, batch, batch_anchors))
+    return {"findings": findings}
 
 
 def main(argv=None):
@@ -187,10 +236,11 @@ def main(argv=None):
     try:
         with open(args.spec, "rb") as source:
             spec = source.read(MAX_INPUT_BYTES + 1)
+        if len(spec) > MAX_INPUT_BYTES:
+            raise ValueError(f"The spec alone must fit in {MAX_INPUT_BYTES:,} UTF-8 bytes.")
         diff = review_diff(args.base)
-        # shortcut: review small diffs in one request, split by file when larger reviews are needed
-        if len(spec) + len(diff) > MAX_INPUT_BYTES:
-            raise ValueError(f"The spec and diff together must fit in {MAX_INPUT_BYTES:,} UTF-8 bytes.")
+        if len(diff) > MAX_INPUT_BYTES * MAX_BATCHES:
+            raise ValueError(f"The diff exceeds the input limit for {MAX_BATCHES} batches. Review a smaller change.")
         spec = spec.decode("utf-8-sig")
         if not spec.strip():
             raise ValueError("The specification is empty.")
