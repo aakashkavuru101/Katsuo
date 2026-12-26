@@ -66,6 +66,8 @@ The PR report begins with an advisory decision. **Would proceed** means the suit
 
 For an edited spec, Katsuo compares the two committed versions. Removed criteria, linked tests, and review questions are called out even when the rest of the evidence passes.
 
+For an edited Python test file, Katsuo also flags passing unittest methods that lost recognized assertions. The check compares direct assertions in the two committed versions and uses the result as a prompt for review.
+
 When CI needs author action, the report lists the failing tests, any linked acceptance criteria, and commands to rerun the tests locally. The CI test log contains the full failure details.
 
 Use `--base main` on a feature branch to preview the PR report. Use `--spec` to inspect test evidence for a spec in your working tree.

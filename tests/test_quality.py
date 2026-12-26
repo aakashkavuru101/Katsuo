@@ -509,6 +509,45 @@ class Unexpected(unittest.TestCase):
         self.assertIn("compare <code>docs/specs/prices.md</code> with the base revision", run.stdout)
         self.assertIn("A supported requirement. | Passing evidence", run.stdout)
 
+    def test_green_ci_flags_a_test_weakened_to_hide_a_rounding_regression(self):
+        self.add_passing_change()
+        self.write("price.py", "def total(amount):\n    return int(amount)\n")
+        suite = PASSING_SUITE.replace("import unittest", "import unittest\nfrom price import total")
+        suite = suite.replace("int(1.5)", "total(1.5)")
+        self.write("tests/test_sample.py", suite)
+        base = self.commit()
+        self.write("price.py", "def total(amount):\n    return round(amount)\n")
+        spec = self.repo / "docs/specs/price.md"
+        spec.write_text(spec.read_text(encoding="utf-8") + "\n## Notes\n\nReview rounding.\n", encoding="utf-8")
+        self.commit()
+        env = {"PYTHONPATH": str(self.repo)}
+        failing = self.run_quality("--base", base, extra_env=env)
+        self.assertEqual(failing.returncode, 1, failing.stderr)
+
+        for replacement in ("pass", "self.assertTrue(True)", "self.assertEqual(total(1.5), total(1.5))"):
+            with self.subTest(replacement=replacement):
+                self.write("tests/test_sample.py", suite.replace("self.assertEqual(total(1.5), 1)", replacement))
+                self.commit()
+                run = self.run_quality("--base", base, extra_env=env)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn("Advisory decision — Needs your decision", run.stdout)
+                self.assertIn(f"lost assertion coverage in <code>{PASSING_TEST}</code>", run.stdout)
+                self.assertIn("0 recognized assertions, down from 1", run.stdout)
+
+    def test_reformatting_or_adding_test_assertions_preserves_proceed(self):
+        self.add_passing_change()
+        base = self.git("rev-parse", "HEAD")
+        spec = self.repo / "docs/specs/price.md"
+        spec.write_text(spec.read_text(encoding="utf-8") + "\n## Notes\n\nReview rounding.\n", encoding="utf-8")
+        self.write("tests/test_sample.py", PASSING_SUITE.replace("int(1.5)", "int( 1.5 )") + "        assert int(3.5) == 3\n")
+        self.commit()
+
+        run = self.run_quality("--base", base)
+
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Advisory decision — Would proceed", run.stdout)
+        self.assertNotIn("lost assertion coverage", run.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

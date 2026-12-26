@@ -1,6 +1,7 @@
 """Run the Python test suite and report evidence for spec acceptance criteria."""
 
 import argparse
+import ast
 from html import escape
 import json
 import os
@@ -69,12 +70,66 @@ def git(*args):
     return subprocess.run(["git", *args], capture_output=True, check=True, timeout=15).stdout
 
 
-def review_scope(base, head):
+def assertion_count(method):
+    count = 0
+    nodes = list(method.body)
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Assert) and not isinstance(node.test, ast.Constant):
+            count += 1
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            receiver = node.func.value
+            args = node.args
+            if (isinstance(receiver, ast.Name) and receiver.id == "self" and node.func.attr.startswith("assert")
+                    and any(not isinstance(arg, ast.Constant) for arg in args)):
+                # Comparing an expression with itself can leave a broken implementation green.
+                same_operand = (node.func.attr in {"assertEqual", "assertIs"} and len(args) >= 2
+                                and ast.dump(args[0]) == ast.dump(args[1]))
+                count += not same_operand
+        nodes.extend(ast.iter_child_nodes(node))
+    return count
+
+
+def test_assertions(path, revision):
+    tree = ast.parse(git("cat-file", "blob", f"{revision}:{path.as_posix()}"), filename=path.as_posix())
+    module = ".".join(path.relative_to("tests").with_suffix("").parts)
+    return {
+        f"{module}.{cls.name}.{method.name}": (assertion_count(method), method.lineno)
+        for cls in tree.body if isinstance(cls, ast.ClassDef)
+        for method in cls.body if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and method.name.startswith("test")
+    }
+
+
+def assertion_questions(path, base, head, passing_tests):
+    label = f"<code>{markdown(path)}</code>"
+    try:
+        before = test_assertions(path, base)
+        after = test_assertions(path, head)
+    except (OSError, ValueError, SyntaxError, subprocess.SubprocessError):
+        return [f"Can you review the assertion changes in {label}? Katsuo could not compare the test file."]
+    questions = []
+    for name in sorted(passing_tests & before.keys() & after.keys()):
+        old_count, _ = before[name]
+        new_count, line = after[name]
+        if new_count < old_count:
+            location = f"<code>{markdown(path)}:{line}</code>"
+            questions.append(
+                f"Can you verify the lost assertion coverage in <code>{markdown(name)}</code> at {location}? "
+                f"The test passed with {new_count} recognized assertions, down from {old_count}."
+            )
+    return questions
+
+
+def review_scope(base, head, passing_tests):
     base = git("rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").decode("ascii").strip()
     # A rename still changes the original path, which may be a quality control.
     changes = git("diff", "--name-status", "--no-renames", "-z", base, head, "--")
     entries = changes.split(b"\0")
     specs, controls, removed = {}, [], []
+    questions = []
     for status, name in zip(entries[::2], entries[1::2]):
         path = Path(os.fsdecode(name))
         directory = path.parts[0]
@@ -83,13 +138,14 @@ def review_scope(base, head):
             removed.append(path)
         elif is_spec:
             specs[path] = None if status == b"A" else base
+        if status in {b"M", b"T"} and directory == "tests" and path.match("test*.py"):
+            questions.extend(assertion_questions(path, base, head, passing_tests))
         if (
             path.as_posix() in {"quality.py", "pr_status.py"}
             or path.parts[:2] == (".github", "workflows") or directory == "hooks"
         ):
             controls.append(path)
 
-    questions = []
     if controls:
         paths = ", ".join(f"<code>{markdown(path)}</code>" for path in controls)
         questions.append(f"Can you confirm the changes to CI or Katsuo’s quality controls? {paths}")
@@ -352,7 +408,7 @@ def main():
             questions.append("Can you rerun from a clean checkout so the test run can be tied to the PR revision?")
         lines.extend([f"{checkout}.", ""])
         if args.base is not None:
-            base, specs, scope_questions = review_scope(args.base, head)
+            base, specs, scope_questions = review_scope(args.base, head, result.passed)
             lines.extend([f"Compared with base `{base}`.", ""])
             questions.extend(scope_questions)
     except (OSError, subprocess.SubprocessError):
