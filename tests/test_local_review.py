@@ -119,6 +119,46 @@ class LocalReviewTest(unittest.TestCase):
         self.assertEqual((status, output, requests), (1, "", []))
         self.assertIn("12,000 UTF-8 bytes", errors)
 
+    def stage_large_diff(self):
+        for name in ("a_extra.py", "z_extra.py"):
+            Path(name).write_text("# " + "あ" * 2300 + "\n", encoding="utf-8")
+        self.git("add", "a_extra.py", "z_extra.py")
+
+    def test_large_diff_batches_findings_with_exact_locations(self):
+        self.stage_large_diff()
+        before = self.git("status", "--porcelain")
+        status, stdout, errors, requests = self.run_review(
+            CLOUD_OFF, reply([dict(FINDING, line_id=1)]), CLOUD_OFF, reply([dict(FINDING, line_id=4)]),
+        )
+        self.assertEqual((status, errors), (0, ""))
+        self.assertEqual([item["location"] for item in json.loads(stdout)["findings"]], ["a_extra.py:1", "z_extra.py:1"])
+        for request in requests[1::2]:
+            context = json.loads(request.kwargs["body"])["messages"][1]["content"]
+            self.assertLessEqual(len(context.encode("utf-8")), review.MAX_INPUT_BYTES)
+            self.assertEqual(json.loads(context)["specification"], {"1": REQUIREMENT})
+        self.assertEqual(self.git("status", "--porcelain"), before)
+
+    def test_later_batch_cannot_cite_another_batch_or_publish_partial_results(self):
+        self.stage_large_diff()
+        status, stdout, errors, _ = self.run_review(
+            CLOUD_OFF, reply([dict(FINDING, line_id=1)]), CLOUD_OFF, reply([dict(FINDING, line_id=1)]),
+        )
+        self.assertEqual((status, stdout), (1, ""))
+        self.assertIn("outside the supplied diff", errors)
+
+    def test_oversized_later_hunk_is_rejected_before_inference(self):
+        Path("z_extra.py").write_text("# " + "あ" * 5000 + "\n", encoding="utf-8")
+        self.git("add", "z_extra.py")
+        status, stdout, errors, requests = self.run_review()
+        self.assertEqual((status, stdout, requests), (1, "", []))
+        self.assertIn("One diff hunk", errors)
+
+    def test_batches_repeat_file_header_for_later_hunks(self):
+        header = "diff --git price.py price.py\n--- price.py\n+++ price.py\n"
+        hunks = [f"@@ -{line} +{line} @@\n+[{line}] {text}\n" for line, text in ((1, "a" * 7000), (50, "b" * 7000))]
+        self.assertEqual(review.diff_batches({1: REQUIREMENT}, header + "".join(hunks)),
+                         [header + hunk for hunk in hunks])
+
 
 if __name__ == "__main__":
     unittest.main()
