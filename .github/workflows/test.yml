@@ -20,9 +20,14 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           KATSUO_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: >-
-          python3 quality.py --base="$KATSUO_PR_BASE"
-          --json-report "$RUNNER_TEMP/katsuo-decision.json" --github-event "$GITHUB_EVENT_PATH"
+          KATSUO_LOCAL_REVIEW_MODEL: ${{ vars.KATSUO_LOCAL_REVIEW_MODEL }}
+        run: |
+          review_options=()
+          if [[ -n "$KATSUO_LOCAL_REVIEW_MODEL" ]]; then
+            review_options+=(--local-review-model "$KATSUO_LOCAL_REVIEW_MODEL")
+          fi
+          python3 quality.py --base="$KATSUO_PR_BASE" "${review_options[@]}" \
+            --json-report "$RUNNER_TEMP/katsuo-decision.json" --github-event "$GITHUB_EVENT_PATH"
       - name: Upload Katsuo decision report
         if: ${{ !cancelled() && (steps.evidence.outcome == 'success' || steps.evidence.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -128,6 +128,8 @@ Add `--context src/caller.py` to include a caller or helper in the review. Repea
 
 Add `--auto-context` to look for direct Python imports in changed files. Katsuo reads matching tracked modules from Git without importing or executing them. Explicit context takes priority when the budget is tight.
 
+To include local model evidence in a PR decision, run `python3 quality.py --base main --local-review-model qwen3.5:9b` from a clean branch with Ollama running locally. Findings or an incomplete requested review ask for a human decision. Failed tests go to the author before any model request. In GitHub Actions, the `KATSUO_LOCAL_REVIEW_MODEL` repository variable opts in when the runner already has local Ollama and the model available.
+
 Each JSON finding pairs a requirement quote and the exact changed line with the model's explanation. Human reviewers should verify the findings. Larger text diffs are split at Git hunk boundaries into up to 12 local requests. Each request carries the full spec and fits in 12,000 UTF-8 bytes after JSON encoding. If a single hunk exceeds the limit with the spec, review a smaller change. To try a synthetic Japanese bug and clean change, run `python3 tests/e2e_local_review.py --model qwen3.5:9b` from the Katsuo checkout.
 
 ## Install

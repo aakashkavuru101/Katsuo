@@ -64,10 +64,23 @@ def review_diff(base, head=None):
     if base is not None:
         commit = git("rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
         revisions = [f"{commit.decode('ascii').strip()}...{head or 'HEAD'}"]
+    return git_diff(*revisions)
+
+
+def git_diff(*revisions):
     return git(
         "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
         "--no-prefix", "--submodule=short", "--unified=12", *revisions, "--",
     )
+
+
+def prepare_diff(diff):
+    if len(diff) > MAX_INPUT_BYTES * MAX_BATCHES:
+        raise ValueError(f"The diff exceeds the input limit for {MAX_BATCHES} batches. Review a smaller change.")
+    annotated, anchors = annotate_diff(diff.decode("utf-8"))
+    if not anchors:
+        raise ValueError("No text changes to review. Stage the change or choose --base.")
+    return annotated, anchors
 
 
 def git_blob(path, head, limit):
@@ -342,15 +355,10 @@ def main(argv=None):
         if len(spec) > MAX_INPUT_BYTES:
             raise ValueError(f"The spec alone must fit in {MAX_INPUT_BYTES:,} UTF-8 bytes.")
         head = git("rev-parse", "--verify", "HEAD").decode("ascii").strip() if args.base is not None else None
-        diff = review_diff(args.base, head)
-        if len(diff) > MAX_INPUT_BYTES * MAX_BATCHES:
-            raise ValueError(f"The diff exceeds the input limit for {MAX_BATCHES} batches. Review a smaller change.")
         spec = spec.decode("utf-8-sig")
         if not spec.strip():
             raise ValueError("The specification is empty.")
-        annotated_diff, anchors = annotate_diff(diff.decode("utf-8"))
-        if not anchors:
-            raise ValueError("No text changes to review. Stage the change or choose --base.")
+        annotated_diff, anchors = prepare_diff(review_diff(args.base, head))
         supporting = supporting_files(args.context, head)
         inferred = infer_supporting_files(head, anchors, supporting) if args.auto_context else None
         report = review(args.model, spec, annotated_diff, anchors, supporting, inferred)

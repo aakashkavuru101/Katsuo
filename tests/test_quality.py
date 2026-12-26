@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 import quality
+import review
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,11 +51,26 @@ class QualityTest(unittest.TestCase):
         self.git("commit", "-qm", "fixture", "--no-gpg-sign")
         return self.git("rev-parse", "HEAD")
 
-    def run_quality(self, *args, summary="", extra_env=None):
+    def run_quality(self, *args, summary="", extra_env=None, model_responses=None):
         env = dict(os.environ, GITHUB_STEP_SUMMARY=summary, PYTHONDONTWRITEBYTECODE="1")
         env.update(extra_env or {})
+        command = [sys.executable, str(ROOT / "quality.py")]
+        if model_responses is not None:
+            script = """
+import json
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+import quality
+responses = json.loads(sys.argv[2])
+sys.argv = ["quality.py", *sys.argv[3:]]
+with patch("review.ollama", side_effect=responses):
+    sys.exit(quality.main())
+"""
+            command = [sys.executable, "-c", script, str(ROOT), json.dumps(model_responses)]
         return subprocess.run(
-            [sys.executable, str(ROOT / "quality.py"), *args], cwd=self.repo, timeout=15,
+            [*command, *args], cwd=self.repo, timeout=15,
             env=env, capture_output=True, encoding="utf-8",
         )
 
@@ -547,6 +563,56 @@ class Unexpected(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("Advisory decision — Would proceed", run.stdout)
         self.assertNotIn("lost assertion coverage", run.stdout)
+
+    def test_pr_model_findings_are_grounded_and_feed_the_advisory_decision(self):
+        self.add_passing_change()
+        self.write("price.py", "def total(amount):\n    return int(amount)\n")
+        base = self.commit()
+        self.write("price.py", "def total(amount):\n    return round(amount)\n")
+        self.write("docs/specs/price.md", f"""- AC1: 税込金額は小数点以下を切り捨てる。
+
+## Test evidence
+
+- AC1: `{PASSING_TEST}`
+""")
+        head = self.commit()
+        _, anchors = review.annotate_diff(self.git("diff", "--no-prefix", base, head))
+        line_id = next(key for key, (_, line) in anchors.items() if line == "+    return round(amount)")
+        finding = {"requirement_line": 1, "line_id": line_id, "violates_spec": True,
+                   "impact": "1.5 は 1 ではなく 2 になります。"}
+        artifact = self.repo / "decision.json"
+        args = ("--base", base, "--local-review-model", "local:test", "--json-report", str(artifact))
+
+        for candidates, expected in (([finding], "needs_human_decision"), ([], "would_proceed")):
+            with self.subTest(expected=expected):
+                response = {"done": True, "done_reason": "stop", "message": {"content": json.dumps({"candidates": candidates})}}
+                run = self.run_quality(*args, model_responses=[{"cloud": {"disabled": True}}, response])
+                self.assertEqual(run.returncode, 0, run.stderr)
+                machine = json.loads(artifact.read_text(encoding="utf-8"))
+                self.assertEqual(machine["decision"], expected)
+                self.assertEqual(machine["revisions"]["head"], head)
+                self.assertEqual(machine["local_review"]["status"], "complete")
+                if candidates:
+                    item, = machine["local_review"]["specs"][0]["findings"]
+                    self.assertEqual(item["location"], "price.py:2")
+                    self.assertIn("price.py:2", run.stdout)
+                    self.assertIn(finding["impact"], run.stdout)
+                artifact.unlink()
+
+        run = self.run_quality(*args, model_responses=[{"cloud": {"disabled": False}}])
+        self.assertEqual(run.returncode, 0, run.stderr)
+        machine = json.loads(artifact.read_text(encoding="utf-8"))
+        self.assertEqual(machine["decision"], "needs_human_decision")
+        self.assertEqual(machine["local_review"]["status"], "incomplete")
+
+    def test_failed_tests_skip_model_review_and_keep_author_priority(self):
+        self.add_passing_change()
+        self.write("tests/test_sample.py", PASSING_SUITE.replace("int(1.5), 1", "int(1.5), 2"))
+        self.commit()
+        run = self.run_quality("--base", self.base, "--local-review-model", "local:test", model_responses=[])
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("Needs author action", run.stdout)
+        self.assertIn("Local review needs passing tests", run.stdout)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,8 @@ import sys
 from tempfile import NamedTemporaryFile
 import unittest
 
+import review as local_review
+
 
 CRITERION = r"AC[1-9][0-9]*"
 CRITERION_LINE = re.compile(
@@ -382,6 +384,50 @@ def github_run(event_path):
     }
 
 
+def model_evidence(model, base, head, specs):
+    try:
+        diff, anchors = local_review.prepare_diff(local_review.git_diff(base, head))
+        inferred = local_review.infer_supporting_files(head, anchors, {})
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return {"status": "unavailable", "reason": str(error), "specs": []}
+
+    reports = []
+    for spec in specs:
+        path = spec["path"]
+        entry = {"path": path, "findings": []}
+        try:
+            if spec["error"] is not None:
+                raise ValueError("The acceptance spec is invalid.")
+            text = local_review.git_blob(path, head, local_review.MAX_INPUT_BYTES).decode("utf-8-sig")
+            entry.update(local_review.review(model, text, diff, anchors, inferred=inferred))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            entry["error"] = str(error)
+        reports.append(entry)
+    status = "incomplete" if any("error" in entry for entry in reports) else "complete"
+    return {"status": status, "specs": reports}
+
+
+def model_review_lines(evidence):
+    lines = ["### Local model review", ""]
+    questions = []
+    if "reason" in evidence:
+        lines.extend([markdown(evidence["reason"]), ""])
+    if evidence["status"] in {"unavailable", "incomplete"}:
+        questions.append("Can you verify the changes manually? The requested local model review did not complete.")
+    for entry in evidence["specs"]:
+        label = f"<code>{markdown(entry['path'])}</code>"
+        if "error" in entry:
+            lines.append(f"- {label} — {markdown(entry['error'])}")
+        elif not entry["findings"]:
+            lines.append(f"- {label} — No findings reported.")
+        for finding in entry["findings"]:
+            location = f"<code>{markdown(finding['location'])}</code>"
+            question = f"Can you confirm this possible spec violation at {location}? {markdown(finding['impact'])}"
+            questions.append(question)
+            lines.append(f"- {location} — {markdown(finding['impact'])} Requirement from {label} — {markdown(finding['requirement'])}")
+    return [*lines, ""], questions
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group(required=True)
@@ -389,7 +435,10 @@ def main():
     selection.add_argument("--base", help="Select specs added or changed between this Git revision and HEAD")
     parser.add_argument("--json-report", type=Path, help="Also write a machine-readable report to this file")
     parser.add_argument("--github-event", type=Path, help="GitHub Actions PR event for binding the JSON to its run")
+    parser.add_argument("--local-review-model", help="Also review the change with this installed local Ollama model")
     args = parser.parse_args()
+    if args.local_review_model is not None and args.base is None:
+        parser.error("--local-review-model requires --base")
 
     suite = unittest.defaultTestLoader.discover("tests") if Path("tests").is_dir() else unittest.TestSuite()
     result = unittest.TextTestRunner(verbosity=2, resultclass=EvidenceResult).run(suite)
@@ -432,6 +481,15 @@ def main():
             for name in failed.keys() & criterion["tests"].keys():
                 affected.setdefault(name, {}).setdefault(evidence["path"], []).append(criterion["id"])
     failures = failure_details(failed, affected)
+    model_report = None
+    if args.local_review_model is not None:
+        if not success or dirty or base is None or not spec_reports:
+            model_report = {"status": "skipped", "reason": "Local review needs passing tests, a clean revision, and a changed spec.", "specs": []}
+        else:
+            model_report = model_evidence(args.local_review_model, base, head, spec_reports)
+        model_lines, model_questions = model_review_lines(model_report)
+        lines.extend(model_lines)
+        questions.extend(model_questions)
     decision = None
     if args.base is not None:
         if not success:
@@ -464,6 +522,7 @@ def main():
                 },
                 "review_questions_markdown": questions if decision == "needs_human_decision" else [],
                 "specs": spec_reports,
+                "local_review": model_report,
             })
         except (OSError, ValueError, KeyError, TypeError) as error:
             print(f"Katsuo: could not write the JSON report ({error}).", file=sys.stderr)
