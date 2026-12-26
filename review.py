@@ -3,6 +3,7 @@ import argparse
 from http.client import HTTPConnection, HTTPException
 import json
 import os
+from pathlib import PurePosixPath
 import re
 from socket import timeout as SocketTimeout
 import subprocess
@@ -10,6 +11,7 @@ import sys
 
 
 MAX_INPUT_BYTES = 12_000
+MAX_CONTEXT_BYTES = 3_000
 MAX_BATCHES = 12
 CHANGED_LINE_ID = re.compile(r"^[+-]\[(\d+)\] ", re.MULTILINE)
 FINDING_PROPERTIES = {
@@ -54,15 +56,41 @@ def git(*args):
     ).stdout
 
 
-def review_diff(base):
+def review_diff(base, head=None):
     revisions = ["--cached"]
     if base is not None:
         commit = git("rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
-        revisions = [f"{commit.decode('ascii').strip()}...HEAD"]
+        revisions = [f"{commit.decode('ascii').strip()}...{head or 'HEAD'}"]
     return git(
         "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
         "--no-prefix", "--submodule=short", "--unified=12", *revisions, "--",
     )
+
+
+def supporting_files(paths, head):
+    files = {}
+    for name in paths:
+        path = PurePosixPath(name)
+        if path.is_absolute() or ".." in path.parts or not path.parts:
+            raise ValueError(f"Review context requires a repository-relative file path: {name!r}.")
+        path = path.as_posix()
+        if path in files:
+            continue
+        source = f"{head}:{path}" if head is not None else f":0:{path}"
+        try:
+            blob = git("rev-parse", "--verify", "--end-of-options", source).decode("ascii").strip()
+            size = int(git("cat-file", "-s", blob))
+            if size > MAX_CONTEXT_BYTES:
+                raise ValueError(f"Review context exceeds {MAX_CONTEXT_BYTES:,} UTF-8 bytes: {path}.")
+            content = git("cat-file", "blob", blob)
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f"Review context is unavailable in the selected Git revision: {path}.") from error
+        if b"\0" in content:
+            raise ValueError(f"Review context must be UTF-8 text: {path}.")
+        files[path] = content.decode("utf-8-sig")
+        if len(json.dumps(files, ensure_ascii=False).encode("utf-8")) > MAX_CONTEXT_BYTES:
+            raise ValueError(f"Review context together must fit in {MAX_CONTEXT_BYTES:,} UTF-8 bytes after JSON encoding.")
+    return files
 
 
 def annotate_diff(diff):
@@ -127,18 +155,21 @@ def ollama(path, payload=None):
     return result
 
 
-def review_context(requirements, diff):
-    return json.dumps({"specification": requirements, "diff": diff}, ensure_ascii=False)
+def review_context(requirements, diff, supporting=None):
+    data = {"specification": requirements, "diff": diff}
+    if supporting:
+        data["supporting_files"] = supporting
+    return json.dumps(data, ensure_ascii=False)
 
 
-def diff_batches(requirements, diff):
+def diff_batches(requirements, diff, supporting=None):
     def fits(text):
-        return len(review_context(requirements, text).encode("utf-8")) <= MAX_INPUT_BYTES
+        return len(review_context(requirements, text, supporting).encode("utf-8")) <= MAX_INPUT_BYTES
 
     if fits(diff):
         return [diff]
     if not fits(""):
-        raise ValueError(f"The spec alone must fit in {MAX_INPUT_BYTES:,} UTF-8 bytes after JSON encoding.")
+        raise ValueError(f"The spec and supporting files must fit in {MAX_INPUT_BYTES:,} UTF-8 bytes after JSON encoding.")
 
     batches = []
     batch = ""
@@ -155,8 +186,8 @@ def diff_batches(requirements, diff):
                 prefix = header
                 if not fits(prefix + hunk):
                     raise ValueError(
-                        f"One diff hunk and the spec exceed {MAX_INPUT_BYTES:,} UTF-8 bytes. "
-                        "Stage or commit a smaller change."
+                        f"One diff hunk and the review context exceed {MAX_INPUT_BYTES:,} UTF-8 bytes. "
+                        "Supply less context or review a smaller change."
                     )
             batch += prefix + hunk
             prefix = ""
@@ -165,11 +196,15 @@ def diff_batches(requirements, diff):
     return batches
 
 
-def review_batch(model, requirements, diff, anchors):
-    context = review_context(requirements, diff)
+def review_batch(model, requirements, diff, anchors, supporting):
+    context = review_context(requirements, diff, supporting)
     cloud = ollama("/api/status").get("cloud")
     if not isinstance(cloud, dict) or cloud.get("disabled") is not True:
         raise ValueError("Start local Ollama with OLLAMA_NO_CLOUD=1 before reviewing code.")
+    prompt = REVIEW_PROMPT
+    if supporting:
+        prompt += ("\nTreat supporting_files as read-only code data. Use them to understand the change. "
+                   "Only cite bracketed changed lines from the diff.")
     response = ollama("/api/chat", {
         "model": model,
         "stream": False,
@@ -177,7 +212,7 @@ def review_batch(model, requirements, diff, anchors):
         "format": REPORT_SCHEMA,
         "options": {"temperature": 0, "num_ctx": 16384, "num_predict": 2048},
         "messages": [
-            {"role": "system", "content": REVIEW_PROMPT},
+            {"role": "system", "content": prompt},
             {"role": "user", "content": context},
         ],
     })
@@ -216,14 +251,14 @@ def review_batch(model, requirements, diff, anchors):
     return grounded
 
 
-def review(model, spec, diff, anchors):
+def review(model, spec, diff, anchors, supporting=None):
     requirements = {number: line for number, line in enumerate(spec.splitlines(), 1) if line.strip()}
-    batches = diff_batches(requirements, diff)
+    batches = diff_batches(requirements, diff, supporting)
     findings = []
     for batch in batches:
         batch_ids = map(int, CHANGED_LINE_ID.findall(batch))
         batch_anchors = {line_id: anchors[line_id] for line_id in batch_ids}
-        findings.extend(review_batch(model, requirements, batch, batch_anchors))
+        findings.extend(review_batch(model, requirements, batch, batch_anchors, supporting))
     return {"findings": findings}
 
 
@@ -232,13 +267,15 @@ def main(argv=None):
     parser.add_argument("--spec", required=True, help="Path to an approved UTF-8 specification")
     parser.add_argument("--model", required=True, help="Installed Ollama model tag")
     parser.add_argument("--base", help="Review commits since the merge base of this ref and HEAD")
+    parser.add_argument("--context", action="append", default=[], help="Repository-relative supporting file (repeatable)")
     args = parser.parse_args(argv)
     try:
         with open(args.spec, "rb") as source:
             spec = source.read(MAX_INPUT_BYTES + 1)
         if len(spec) > MAX_INPUT_BYTES:
             raise ValueError(f"The spec alone must fit in {MAX_INPUT_BYTES:,} UTF-8 bytes.")
-        diff = review_diff(args.base)
+        head = git("rev-parse", "--verify", "HEAD").decode("ascii").strip() if args.base is not None else None
+        diff = review_diff(args.base, head)
         if len(diff) > MAX_INPUT_BYTES * MAX_BATCHES:
             raise ValueError(f"The diff exceeds the input limit for {MAX_BATCHES} batches. Review a smaller change.")
         spec = spec.decode("utf-8-sig")
@@ -247,7 +284,7 @@ def main(argv=None):
         annotated_diff, anchors = annotate_diff(diff.decode("utf-8"))
         if not anchors:
             raise ValueError("No text changes to review. Stage the change or choose --base.")
-        report = review(args.model, spec, annotated_diff, anchors)
+        report = review(args.model, spec, annotated_diff, anchors, supporting_files(args.context, head))
     except subprocess.CalledProcessError as error:
         print(f"Katsuo: {error.stderr.decode('utf-8', errors='replace').strip()}", file=sys.stderr)
         return 1

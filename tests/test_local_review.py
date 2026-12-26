@@ -159,6 +159,54 @@ class LocalReviewTest(unittest.TestCase):
         self.assertEqual(review.diff_batches({1: REQUIREMENT}, header + "".join(hunks)),
                          [header + hunk for hunk in hunks])
 
+    def test_context_uses_index_or_reviewed_commit_without_worktree_content(self):
+        caller = Path("caller.py")
+        caller.write_text("# 承認済み\n", encoding="utf-8")
+        self.git("add", "caller.py")
+        base = self.git("rev-parse", "HEAD").decode().strip()
+        self.git("commit", "-qm", "approved caller and change")
+        caller.write_text("# staged caller\n", encoding="utf-8")
+        self.git("add", "caller.py")
+        caller.write_text("# unstaged caller\n", encoding="utf-8")
+        before = self.git("status", "--porcelain")
+        for flags, expected in (((), "# staged caller\n"), (("--base", base), "# 承認済み\n")):
+            with self.subTest(flags=flags):
+                status, _, errors, requests = self.run_review(
+                    CLOUD_OFF, reply([]), extra_args=(*flags, "--context", "caller.py", "--context", "./caller.py"),
+                )
+                self.assertEqual((status, errors), (0, ""))
+                payload = json.loads(requests[1].kwargs["body"])
+                context = json.loads(payload["messages"][1]["content"])
+                self.assertEqual(context["supporting_files"], {"caller.py": expected})
+                self.assertNotIn("unstaged caller", context["diff"])
+        self.assertEqual(self.git("status", "--porcelain"), before)
+
+    def test_unchanged_supporting_file_does_not_add_finding_locations(self):
+        Path("caller.py").write_text("import price\n", encoding="utf-8")
+        self.git("add", "caller.py")
+        self.git("commit", "-qm", "add caller", "--only", "--", "caller.py")
+        status, stdout, errors, _ = self.run_review(
+            CLOUD_OFF, reply([dict(FINDING, line_id=3)]), extra_args=("--context", "caller.py"),
+        )
+        self.assertEqual((status, stdout), (1, ""))
+        self.assertIn("outside the supplied diff", errors)
+
+    def test_invalid_or_oversized_context_stops_before_ollama(self):
+        Path("caller.py").write_text("あ" * 650, encoding="utf-8")
+        Path("helper.py").write_text("あ" * 650, encoding="utf-8")
+        Path("untracked.py").write_text("not in Git", encoding="utf-8")
+        self.git("add", "caller.py", "helper.py")
+        for paths, expected in (
+            (("../other.py",), "repository-relative"),
+            (("untracked.py",), "unavailable in the selected Git revision"),
+            (("caller.py", "helper.py"), "3,000 UTF-8 bytes"),
+        ):
+            with self.subTest(paths=paths):
+                args = tuple(arg for path in paths for arg in ("--context", path))
+                status, stdout, errors, requests = self.run_review(extra_args=args)
+                self.assertEqual((status, stdout, requests), (1, "", []))
+                self.assertIn(expected, errors)
+
 
 if __name__ == "__main__":
     unittest.main()
