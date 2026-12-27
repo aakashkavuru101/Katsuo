@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import review
+import benchmark_review
 
 
 REQUIREMENT = "税込金額は小数点以下を切り捨てる。"
@@ -240,6 +241,24 @@ class LocalReviewTest(unittest.TestCase):
         self.assertEqual(json.loads(stdout), {"findings": []})
         payload = json.loads(requests[1].kwargs["body"])
         self.assertNotIn("supporting_files", json.loads(payload["messages"][1]["content"]))
+
+    def test_benchmark_reviews_pinned_git_changes_without_checkout(self):
+        base = self.git("rev-parse", "HEAD").decode().strip()
+        self.git("commit", "-qm", "rounding regression")
+        head = self.git("rev-parse", "HEAD").decode().strip()
+        Path("price.py").write_text("def total(amount):\n    return 1000\n")
+        changed = self.git("status", "--porcelain")
+        case = {"id": "rounding", "base": base, "head": head, "paths": ["price.py"], "spec": REQUIREMENT,
+                "expected": {"requirement": REQUIREMENT, "locations": ["price.py:2"]}}
+        with patch("review.ollama", side_effect=[CLOUD_OFF, reply([FINDING])]) as ollama:
+            result = benchmark_review.benchmark([case], model="test:local")
+
+        self.assertEqual(result["totals"]["matched"], 1)
+        self.assertEqual(result["totals"]["unavailable"], 0)
+        payload = ollama.call_args.args[1]["messages"][1]["content"]
+        self.assertIn("return round(amount)", payload)
+        self.assertNotIn("return 1000", payload)
+        self.assertEqual(self.git("status", "--porcelain"), changed)
 
 
 if __name__ == "__main__":

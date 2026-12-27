@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "workflow-verdict-disagrees",
+      "base": "7ce350b12bb64438128e42f29ef22f20416dfff1",
+      "head": "eb8d0c4dbfe732f3ddcb1e2dcc7aedfdf7980107",
+      "paths": ["pr_status.py"],
+      "spec": "A failed GitHub workflow may return a current report only if the report routes to author action. A successful workflow must not return an author-action verdict from its artifact.",
+      "expected": {
+        "requirement": "A failed GitHub workflow may return a current report only if the report routes to author action. A successful workflow must not return an author-action verdict from its artifact.",
+        "locations": ["pr_status.py:56", "pr_status.py:62", "pr_status.py:67", "pr_status.py:91"]
+      }
+    },
+    {
+      "id": "workflow-verdict-repaired",
+      "base": "7ce350b12bb64438128e42f29ef22f20416dfff1",
+      "head": "54696475d5afeca15dd96ce02a7c0a4de4e307d0",
+      "paths": ["pr_status.py"],
+      "spec": "A failed GitHub workflow may return a current report only if the report routes to author action. A successful workflow must not return an author-action verdict from its artifact.",
+      "expected": null
+    }
+  ]
+}
