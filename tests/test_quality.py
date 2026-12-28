@@ -149,7 +149,10 @@ with patch("review.ollama", side_effect=responses):
         machine = json.loads(artifact.read_text(encoding="utf-8"))
         self.assertEqual(machine["schema_version"], 1)
         self.assertEqual(machine["decision"], "needs_author_action")
-        self.assertEqual(machine["revisions"], {"head": head, "base": self.base, "working_tree_dirty": False})
+        self.assertEqual(machine["revisions"], {
+            "head": head, "base": self.base, "working_tree_dirty": False,
+            "tested_tree": self.git("rev-parse", "HEAD^{tree}"),
+        })
         self.assertFalse(machine["suite"]["passed"])
         self.assertEqual(machine["review_questions_markdown"], [])
         failure, = machine["suite"]["failures"]
@@ -613,6 +616,59 @@ class Unexpected(unittest.TestCase):
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertIn("Needs author action", run.stdout)
         self.assertIn("Local review needs passing tests", run.stdout)
+
+    def test_release_evidence_accepts_same_tree_and_rejects_changed_source(self):
+        self.add_passing_change()
+        tested_head = self.git("rev-parse", "HEAD")
+        with tempfile.TemporaryDirectory() as directory:
+            artifact = Path(directory) / "decision.json"
+            run = self.run_quality("--base", self.base, "--json-report", str(artifact))
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.git("commit", "-qm", "new release commit with the same files", "--no-gpg-sign", "--allow-empty")
+            candidate = self.git("rev-parse", "HEAD")
+            command = [sys.executable, str(ROOT / "release_evidence.py"), "--report", str(artifact), "--commit", "HEAD"]
+
+            match = subprocess.run(command, cwd=self.repo, capture_output=True, text=True, timeout=15)
+            self.assertEqual(match.returncode, 0, match.stdout)
+            result = json.loads(match.stdout)
+            self.assertEqual(result["status"], "matches")
+            self.assertEqual(result["tested_head"], tested_head)
+            self.assertNotEqual(tested_head, candidate)
+            self.assertEqual(result["candidate_commit"], candidate)
+
+            self.write("price.py", "# source change after CI\n")
+            self.commit()
+            run = subprocess.run(command, cwd=self.repo, capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 1)
+            self.assertEqual(json.loads(run.stdout)["status"], "mismatch")
+
+            report = json.loads(artifact.read_text(encoding="utf-8"))
+            for revisions, passed in (({"tested_tree": None}, True), ({"working_tree_dirty": True}, True), ({}, False)):
+                with self.subTest(revisions=revisions, passed=passed):
+                    updated = dict(report, revisions={**report["revisions"], **revisions},
+                                   suite={**report["suite"], "passed": passed})
+                    artifact.write_text(json.dumps(updated), encoding="utf-8")
+                    run = subprocess.run(command, cwd=self.repo, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(run.returncode, 1)
+                    self.assertEqual(json.loads(run.stdout)["status"], "unavailable")
+
+    def test_report_withholds_a_tree_when_tests_change_the_checkout(self):
+        self.add_passing_change()
+        self.write("price.py", "# committed source\n")
+        self.write("tests/test_sample.py", PASSING_SUITE + """
+    def test_modifies_source(self):
+        with open('price.py', 'w') as source:
+            source.write('# changed by test\\n')
+""")
+        self.commit()
+        artifact = self.repo / "decision.json"
+        run = self.run_quality("--base", self.base, "--json-report", str(artifact))
+
+        self.assertEqual(run.returncode, 0, run.stderr)
+        report = json.loads(artifact.read_text(encoding="utf-8"))
+        self.assertIsNone(report["revisions"]["tested_tree"])
+        self.assertTrue(report["revisions"]["working_tree_dirty"])
+        self.assertEqual(report["decision"], "needs_human_decision")
 
 
 if __name__ == "__main__":
