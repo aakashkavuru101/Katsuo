@@ -130,6 +130,8 @@ python3 /path/to/Katsuo/review.py --spec docs/specs/feature.md --model qwen3.5:9
 
 ローカルモデルの結果を PR の判断に含めるには、Ollama をローカルで起動し、未コミットの変更がないブランチで `python3 quality.py --base main --local-review-model qwen3.5:9b` を実行します。指摘がある場合やレビューが完了しない場合は、人の確認を求めます。テストが失敗した場合はモデルを呼ばず、作成者に対応を求めます。GitHub Actions では、ランナーに Ollama とモデルを用意したうえで、リポジトリ変数 `KATSUO_LOCAL_REVIEW_MODEL` を設定します。
 
+レビューの精度を測るには、Git 履歴を含むチェックアウトで `python3 benchmark_review.py benchmarks/katsuo-history.json --model qwen3.5:9b` を実行します。最初の評価ケースには、Katsuo で実際に発生した不具合とその修正を使用しています。[評価方法](docs/specs/local-review-benchmark.md#historical-cases)を参照してください。
+
 結果は、要件の引用、該当する変更行、モデルによる影響の説明を含む JSON です。指摘の妥当性は人が確認してください。大きな差分は Git のハンク単位で最大 12 回のローカルリクエストに分割します。各リクエストに仕様書全体を含め、JSON にした入力は UTF-8 で 12,000 バイト以内です。仕様書と 1 ハンクで上限を超える場合は、変更を小さく分けてください。日本語の仕様を使った動作確認には `python3 tests/e2e_local_review.py --model qwen3.5:9b` を実行してください。
 
 ## インストール

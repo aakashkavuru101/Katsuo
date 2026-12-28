@@ -67,10 +67,11 @@ def review_diff(base, head=None):
     return git_diff(*revisions)
 
 
-def git_diff(*revisions):
+def git_diff(*revisions, paths=()):
     return git(
         "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
         "--no-prefix", "--submodule=short", "--unified=12", *revisions, "--",
+        *(f":(top,literal){path}" for path in paths),
     )
 
 
