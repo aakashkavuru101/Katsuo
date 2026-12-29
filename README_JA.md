@@ -112,6 +112,8 @@ PR の先端、テスト用マージコミット、ベースコミット、ワ�
 
 信頼できる CI のレポートを使い、`python3 release_evidence.py --report /tmp/katsuo-decision.json --commit HEAD` でリリース対象のソースがテスト済みのソースと一致するか確認できます。[仕様](docs/specs/release-source-evidence.md)を参照してください。
 
+`--artifact PATH` を追加すると成果物ファイルのダイジェストを記録できます。配信ジョブでは `--build-record PATH` を指定し、取得したファイルとリリースのコミットを信頼できるビルド記録と照合できます。[成果物の仕様](docs/specs/release-artifact-evidence.md)を参照してください。
+
 ## ローカルコードレビュー
 
 承認済みの UTF-8 仕様書と Git の差分を照合する読み取り専用のレビュー機能です。日本語の仕様書を使えます。Python 3、Git、Ollama にインストール済みのモデルが必要です。Katsuo は MIT ライセンスです。モデルはそれぞれのライセンスに従って別途取得します。
