@@ -798,20 +798,25 @@ import unittest
 class SampleTest(unittest.TestCase):
     @unittest.skipIf(os.environ.get('KATSUO_TEST_SKIP_RERUN') == '1', 'dependency unavailable')
     def test_passing(self):
-        self.fail('original CI failure')
+        self.assertEqual(os.environ.get('KATSUO_TEST_PASS_RERUN'), '1')
 """)
         self.commit()
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory) / "decision.json"
             initial = self.run_quality("--base", self.base, "--json-report", str(report),
-                                       extra_env={"KATSUO_TEST_SKIP_RERUN": "0"})
+                                       extra_env={"KATSUO_TEST_SKIP_RERUN": "0", "KATSUO_TEST_PASS_RERUN": "0"})
             self.assertEqual(initial.returncode, 1, initial.stderr)
             run = self.run_failure_reproduction(report, extra_env={"KATSUO_TEST_SKIP_RERUN": "1"})
+            passing = self.run_failure_reproduction(
+                report, extra_env={"KATSUO_TEST_SKIP_RERUN": "0", "KATSUO_TEST_PASS_RERUN": "1"},
+            )
 
         result = json.loads(run.stdout)
         self.assertEqual(result["status"], "inconclusive")
         self.assertEqual(result["unverified"], [PASSING_TEST])
         self.assertEqual(run.returncode, 1, run.stdout)
+        self.assertEqual(passing.returncode, 0, passing.stdout)
+        self.assertEqual(json.loads(passing.stdout)["status"], "passed")
 
 
 if __name__ == "__main__":

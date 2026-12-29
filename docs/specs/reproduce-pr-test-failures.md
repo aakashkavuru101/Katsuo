@@ -21,4 +21,4 @@ Save a failing `katsuo-decision.json` artifact or current `pr_status.py` respons
 python3 rerun_failures.py --report /tmp/katsuo-decision.json
 ```
 
-Standard output contains one JSON result. Test logs go to standard error. The `status` field reports `reproduced`, `different_failure`, `passed`, or `unavailable`. A passing rerun exits successfully. Other statuses exit unsuccessfully with details. External check failures continue to use the check links in `pr_status.py`.
+Standard output contains one JSON result. Test logs go to standard error. The `status` field reports `reproduced`, `different_failure`, `passed`, `inconclusive`, or `unavailable`. Skipped or expected-failure results can be inconclusive. A passing rerun exits successfully. Other statuses exit unsuccessfully with details. External check failures continue to use the check links in `pr_status.py`.
