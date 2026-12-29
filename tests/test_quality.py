@@ -670,6 +670,42 @@ class Unexpected(unittest.TestCase):
         self.assertTrue(report["revisions"]["working_tree_dirty"])
         self.assertEqual(report["decision"], "needs_human_decision")
 
+    def test_release_artifact_round_trip_verifies_bytes_and_release_identity(self):
+        self.add_passing_change()
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            report = folder / "decision.json"
+            run = self.run_quality("--base", self.base, "--json-report", str(report))
+            self.assertEqual(run.returncode, 0, run.stderr)
+            artifact = folder / "package.tgz"
+            artifact.write_bytes(b"abc")
+            command = [sys.executable, str(ROOT / "release_evidence.py"), "--report", str(report),
+                       "--commit", "HEAD", "--artifact", str(artifact)]
+
+            recorded = subprocess.run(command, cwd=self.repo, capture_output=True, text=True, timeout=15)
+            self.assertEqual(recorded.returncode, 0, recorded.stdout)
+            evidence = json.loads(recorded.stdout)
+            self.assertEqual(evidence["artifact_verification"], "recorded")
+            self.assertEqual(evidence["artifact_sha256"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            build_record = folder / "build-record.json"
+            build_record.write_text(recorded.stdout, encoding="utf-8")
+            verify = [*command, "--build-record", str(build_record)]
+
+            run = subprocess.run(verify, cwd=self.repo, capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, run.stdout)
+            self.assertEqual(json.loads(run.stdout)["artifact_verification"], "matches")
+
+            artifact.write_bytes(b"abd")
+            run = subprocess.run(verify, cwd=self.repo, capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 1)
+            self.assertEqual(json.loads(run.stdout)["artifact_verification"], "mismatch")
+
+            artifact.write_bytes(b"abc")
+            self.git("commit", "-qm", "different release commit", "--no-gpg-sign", "--allow-empty")
+            run = subprocess.run(verify, cwd=self.repo, capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("different release or CI revision", json.loads(run.stdout)["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,7 @@
-"""Check whether a release commit has the same source tree tested by CI."""
+"""Check release source and optionally record or verify a build artifact."""
 
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -11,6 +12,7 @@ from review import git
 
 
 GIT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def source_match(report, candidate):
@@ -39,13 +41,51 @@ def source_match(report, candidate):
     }
 
 
+def artifact_evidence(result, artifact, build_record=None):
+    if build_record is not None:
+        record = json.loads(build_record.read_text(encoding="utf-8"))
+        if (not isinstance(record, dict) or record.get("schema_version") != 1 or record.get("status") != "matches"
+                or record.get("artifact_verification") != "recorded"):
+            raise ValueError("A successful version 1 artifact build record is required.")
+        expected = record.get("artifact_sha256")
+        if not isinstance(expected, str) or not SHA256.fullmatch(expected):
+            raise ValueError("The build record has no valid artifact digest.")
+        fields = ("tested_head", "tested_tree", "candidate_commit", "candidate_tree")
+        if any(record.get(key) != result[key] for key in fields):
+            return dict(result, status="mismatch", reason="The build record belongs to a different release or CI revision.")
+    else:
+        expected = None
+
+    if not artifact.is_file():
+        raise ValueError("The release artifact must be a regular file.")
+    digest = sha256()
+    with artifact.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    actual = digest.hexdigest()
+    evidence = dict(result, schema_version=1, artifact_sha256=actual)
+    if expected is None:
+        return dict(evidence, artifact_verification="recorded")
+    matches = actual == expected
+    return dict(
+        evidence, status="matches" if matches else "mismatch",
+        artifact_verification="matches" if matches else "mismatch", expected_artifact_sha256=expected,
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True, help="Katsuo report from your CI run")
     parser.add_argument("--commit", required=True, help="Git commit, branch, or tag selected for the release")
+    parser.add_argument("--artifact", type=Path, help="Build artifact file to record or verify")
+    parser.add_argument("--build-record", type=Path, help="Trusted build record to verify against")
     args = parser.parse_args(argv)
+    if args.build_record is not None and args.artifact is None:
+        parser.error("--build-record requires --artifact")
     try:
         result = source_match(json.loads(args.report.read_text(encoding="utf-8")), args.commit)
+        if result["status"] == "matches" and args.artifact is not None:
+            result = artifact_evidence(result, args.artifact, args.build_record)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         result = {"status": "unavailable", "reason": str(error)}
     print(json.dumps(result, indent=2))
