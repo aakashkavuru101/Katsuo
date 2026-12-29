@@ -20,6 +20,10 @@ class WatchDeadlineExpired(Exception):
     """The watch deadline elapsed during a GitHub request."""
 
 
+def valid_repo_name(repo):
+    return bool(re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", repo)) and repo.split("/", 1)[1] not in {".", ".."}
+
+
 def gh(*args, deadline=None):
     remaining = deadline - monotonic() if deadline is not None else REQUEST_TIMEOUT
     if remaining <= 0:
@@ -59,6 +63,15 @@ def download_report(repo, run_id, *, deadline=None):
             deadline=deadline,
         )
         return json.loads((Path(folder) / "katsuo-decision.json").read_text(encoding="utf-8"))
+
+
+def report_matches_run(report, repo, number, source_head, run):
+    binding = report.get("github")
+    return isinstance(binding, dict) and (
+        str(binding.get("repository", "")).casefold() == repo.casefold()
+        and binding.get("pull_request") == number and binding.get("source_head") == source_head
+        and binding.get("run_id") == run["id"] and binding.get("run_attempt") == run["run_attempt"]
+    )
 
 
 def pr_checks(repo, number, *, deadline=None):
@@ -109,12 +122,9 @@ def current_report(repo, number, *, deadline=None):
     if (run["conclusion"] == "failure") != (report["decision"] == "needs_author_action"):
         return dict(result, status="unavailable", reason="The artifact's decision disagrees with the workflow result.")
 
-    binding = report["github"]
     revisions = report["revisions"]
     if (
-        str(binding.get("repository", "")).casefold() != repo.casefold()
-        or binding.get("pull_request") != number or binding.get("source_head") != source_head
-        or binding.get("run_id") != run["id"] or binding.get("run_attempt") != run["run_attempt"]
+        not report_matches_run(report, repo, number, source_head, run)
         or revisions.get("base") != base or revisions.get("head") != merge
         or revisions.get("working_tree_dirty") is not False
     ):
@@ -190,7 +200,7 @@ def main():
     try:
         if repo is None:
             repo = gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner", deadline=deadline).strip()
-        if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", repo) or repo.split("/")[1] in {".", ".."}:
+        if not valid_repo_name(repo):
             parser.error("--repo must be a GitHub OWNER/REPO")
         if deadline is None:
             result = current_report(repo, args.number)
