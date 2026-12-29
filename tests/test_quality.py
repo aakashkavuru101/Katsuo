@@ -706,6 +706,88 @@ class Unexpected(unittest.TestCase):
             self.assertEqual(run.returncode, 1)
             self.assertIn("different release or CI revision", json.loads(run.stdout)["reason"])
 
+    def run_failure_reproduction(self, report):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "rerun_failures.py"), "--report", str(report)], cwd=self.repo,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), capture_output=True, encoding="utf-8", timeout=15,
+        )
+
+    def test_reproduces_the_exact_failing_test_and_ignores_report_commands(self):
+        self.add_passing_change()
+        self.write("tests/test_sample.py", """import unittest
+
+class SampleTest(unittest.TestCase):
+    def test_passing(self):
+        print('test output goes to stderr')
+        self.fail('rounding regression')
+
+    def test_passing_variant(self):
+        self.fail('unrelated test')
+""")
+        self.commit()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "decision.json"
+            initial = self.run_quality("--base", self.base, "--json-report", str(path))
+            self.assertEqual(initial.returncode, 1, initial.stderr)
+            report = json.loads(path.read_text(encoding="utf-8"))
+            failure = next(item for item in report["suite"]["failures"] if item["test_id"] == PASSING_TEST)
+            report["suite"]["failures"] = [dict(failure, rerun_args=["unused-report-command"])]
+            path.write_text(json.dumps({"status": "current", "decision": "needs_author_action", "report": report}),
+                            encoding="utf-8")
+            run = self.run_failure_reproduction(path)
+
+        self.assertEqual(run.returncode, 1, run.stderr)
+        result = json.loads(run.stdout)
+        self.assertEqual(result["status"], "reproduced")
+        self.assertEqual(result["reproduced"], [PASSING_TEST])
+        self.assertEqual(result["tests_run"], 1)
+        self.assertIn("test output goes to stderr", run.stderr)
+        self.assertNotIn("unrelated test", run.stderr)
+
+    def test_refuses_to_rerun_on_a_dirty_or_different_tree(self):
+        self.add_passing_change()
+        original = Path(self.repo / "tests/test_sample.py").read_text(encoding="utf-8")
+        self.write("tests/test_sample.py", original.replace("int(1.5), 1", "int(1.5), 2"))
+        self.commit()
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "decision.json"
+            initial = self.run_quality("--base", self.base, "--json-report", str(report))
+            self.assertEqual(initial.returncode, 1, initial.stderr)
+            self.write("price.py", "# source drift\n")
+            for change in ("dirty", "committed"):
+                with self.subTest(change=change):
+                    if change == "committed":
+                        self.commit()
+                    run = self.run_failure_reproduction(report)
+                    self.assertEqual(run.returncode, 1, run.stdout)
+                    self.assertEqual(json.loads(run.stdout)["status"], "unavailable")
+                    self.assertNotIn("Ran", run.stderr)
+
+    def test_full_suite_rerun_reproduces_a_fixture_failure(self):
+        self.add_passing_change()
+        self.write("tests/test_fixture.py", """import unittest
+
+class BrokenTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise RuntimeError('fixture failed')
+
+    def test_value(self):
+        pass
+""")
+        self.commit()
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "decision.json"
+            initial = self.run_quality("--base", self.base, "--json-report", str(report))
+            self.assertEqual(initial.returncode, 1, initial.stderr)
+            run = self.run_failure_reproduction(report)
+
+        self.assertEqual(run.returncode, 1, run.stdout)
+        result = json.loads(run.stdout)
+        self.assertEqual(result["status"], "reproduced")
+        self.assertEqual(result["selection"], "full_suite")
+        self.assertEqual(result["reproduced"], ["setUpClass (test_fixture.BrokenTest)"])
+
 
 if __name__ == "__main__":
     unittest.main()

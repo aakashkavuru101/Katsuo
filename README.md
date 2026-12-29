@@ -70,6 +70,8 @@ For an edited Python test file, Katsuo also flags passing unittest methods that 
 
 When CI needs author action, the report lists the failing tests, any linked acceptance criteria, and commands to rerun the tests locally. The CI test log contains the full failure details.
 
+Run `python3 rerun_failures.py --report /tmp/katsuo-decision.json` from a clean checkout to reproduce the recorded test failures. Katsuo checks the Git tree and selects the reported test IDs using local discovery. [CI reproduction spec](docs/specs/reproduce-pr-test-failures.md)
+
 Use `--base main` on a feature branch to preview the PR report. Use `--spec` to inspect test evidence for a spec in your working tree.
 
 ```bash
