@@ -706,10 +706,12 @@ class Unexpected(unittest.TestCase):
             self.assertEqual(run.returncode, 1)
             self.assertIn("different release or CI revision", json.loads(run.stdout)["reason"])
 
-    def run_failure_reproduction(self, report):
+    def run_failure_reproduction(self, report, extra_env=None):
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        env.update(extra_env or {})
         return subprocess.run(
             [sys.executable, str(ROOT / "rerun_failures.py"), "--report", str(report)], cwd=self.repo,
-            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), capture_output=True, encoding="utf-8", timeout=15,
+            env=env, capture_output=True, encoding="utf-8", timeout=15,
         )
 
     def test_reproduces_the_exact_failing_test_and_ignores_report_commands(self):
@@ -787,6 +789,29 @@ class BrokenTest(unittest.TestCase):
         self.assertEqual(result["status"], "reproduced")
         self.assertEqual(result["selection"], "full_suite")
         self.assertEqual(result["reproduced"], ["setUpClass (test_fixture.BrokenTest)"])
+
+    def test_rerun_reports_skipped_test_as_inconclusive(self):
+        self.add_passing_change()
+        self.write("tests/test_sample.py", """import os
+import unittest
+
+class SampleTest(unittest.TestCase):
+    @unittest.skipIf(os.environ.get('KATSUO_TEST_SKIP_RERUN') == '1', 'dependency unavailable')
+    def test_passing(self):
+        self.fail('original CI failure')
+""")
+        self.commit()
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "decision.json"
+            initial = self.run_quality("--base", self.base, "--json-report", str(report),
+                                       extra_env={"KATSUO_TEST_SKIP_RERUN": "0"})
+            self.assertEqual(initial.returncode, 1, initial.stderr)
+            run = self.run_failure_reproduction(report, extra_env={"KATSUO_TEST_SKIP_RERUN": "1"})
+
+        result = json.loads(run.stdout)
+        self.assertEqual(result["status"], "inconclusive")
+        self.assertEqual(result["unverified"], [PASSING_TEST])
+        self.assertEqual(run.returncode, 1, run.stdout)
 
 
 if __name__ == "__main__":
