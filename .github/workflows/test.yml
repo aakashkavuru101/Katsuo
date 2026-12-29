@@ -10,6 +10,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    outputs:
+      release_handoff: ${{ steps.release_scope.outputs.needed }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -36,6 +38,65 @@ jobs:
           path: ${{ runner.temp }}/katsuo-decision.json
           overwrite: true
           if-no-files-found: error
+      - name: Check whether release tooling changed
+        id: release_scope
+        if: github.event_name == 'pull_request'
+        env:
+          KATSUO_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changes=$(git diff --name-only "$KATSUO_PR_BASE" HEAD -- release_evidence.py quality.py review.py .github/workflows/test.yml)
+          if [[ -n "$changes" ]]; then
+            printf 'needed=true\n' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build a source archive and record its evidence
+        if: steps.release_scope.outputs.needed == 'true'
+        run: |
+          handoff="$RUNNER_TEMP/katsuo-release-handoff"
+          mkdir -p "$handoff"
+          git archive --format=tar "$GITHUB_SHA" > "$handoff/source.tar"
+          python3 release_evidence.py --report "$RUNNER_TEMP/katsuo-decision.json" \
+            --commit "$GITHUB_SHA" --artifact "$handoff/source.tar" > "$handoff/build-evidence.json"
+      - name: Upload the release handoff
+        if: steps.release_scope.outputs.needed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: katsuo-release-handoff
+          path: |
+            ${{ runner.temp }}/katsuo-release-handoff/source.tar
+            ${{ runner.temp }}/katsuo-release-handoff/build-evidence.json
+          overwrite: true
+          if-no-files-found: error
       - name: Test pushed changes
         if: github.event_name == 'push'
         run: python3 -m unittest discover -s tests -v
+
+  verify-handoff:
+    name: Verify release handoff
+    needs: test
+    if: needs.test.outputs.release_handoff == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: katsuo-decision
+          path: ${{ runner.temp }}/katsuo-decision
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: katsuo-release-handoff
+          path: ${{ runner.temp }}/katsuo-release-handoff
+      - name: Verify the downloaded artifact
+        run: |
+          handoff="$RUNNER_TEMP/katsuo-release-handoff"
+          status=0
+          python3 release_evidence.py --report "$RUNNER_TEMP/katsuo-decision/katsuo-decision.json" \
+            --commit "$GITHUB_SHA" --artifact "$handoff/source.tar" \
+            --build-record "$handoff/build-evidence.json" > "$RUNNER_TEMP/verification.json" || status=$?
+          {
+            printf '### Release handoff verification\n\n```json\n'
+            cat "$RUNNER_TEMP/verification.json"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
