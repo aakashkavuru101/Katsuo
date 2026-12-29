@@ -133,6 +133,8 @@ Push the branch, then `gh pr create` with a body containing: what changed · spe
 
 If the repository provides `pr_status.py`, run `python3 pr_status.py <PR number> --watch` and use the top-level `decision` when the result is current. For `needs_author_action`, address the failing tests or `blocking_checks` within the agreed scope. For `needs_human_decision`, bring the reviewer the active `review_questions_markdown` with its evidence. If the wait ends without a current result, report the CI status.
 
+If `rerun_failures.py` is available, save the current PR JSON outside the checkout and use it to reproduce local test failures before editing. For a reproduced failure within the approved scope, make a focused fix, run the affected tests and full suite, push to the existing PR branch, and read the fresh CI verdict. Use up to two CI repair rounds. Ask for a decision when the fix changes scope or the failure remains unresolved.
+
 No GitHub: leave the work on the branch and summarise.
 
 ## 5. Learn (retrospect)
