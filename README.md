@@ -114,6 +114,8 @@ Use `python3 release_evidence.py --report /tmp/katsuo-decision.json --commit HEA
 
 Add `--artifact PATH` to record a build file's digest. In the delivery job, add `--build-record PATH` to verify the downloaded file against its trusted build record and release revision. [Artifact evidence spec](docs/specs/release-artifact-evidence.md)
 
+Katsuo's GitHub workflow exercises this handoff on PRs that touch the release tools or workflow. It publishes a source archive and build record. A separate job downloads both and verifies them against the PR evidence. [CI handoff spec](docs/specs/ci-release-handoff.md)
+
 ## Local code review
 
 Run a standalone read-only review against an approved UTF-8 spec, including Japanese requirements. The reviewer uses Python 3, Git, and a model installed in a local Ollama server. Katsuo is MIT-licensed. Model weights are installed separately under their own licenses.
