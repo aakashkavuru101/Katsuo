@@ -428,6 +428,11 @@ def model_review_lines(evidence):
     return [*lines, ""], questions
 
 
+def checkout_state():
+    head, tree = git("--no-replace-objects", "rev-parse", "HEAD^{commit}", "HEAD^{tree}").decode("ascii").splitlines()
+    return head, tree, bool(git("status", "--porcelain"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group(required=True)
@@ -440,22 +445,31 @@ def main():
     if args.local_review_model is not None and args.base is None:
         parser.error("--local-review-model requires --base")
 
+    try:
+        before = checkout_state()
+    except (OSError, subprocess.SubprocessError):
+        before = None
     suite = unittest.defaultTestLoader.discover("tests") if Path("tests").is_dir() else unittest.TestSuite()
     result = unittest.TextTestRunner(verbosity=2, resultclass=EvidenceResult).run(suite)
     success = result.wasSuccessful() and result.testsRun > 0
     verdict = "passed" if success else "failed"
     lines = [f"Test suite {verdict} ({result.testsRun} tests run).", ""]
     specs = dict.fromkeys(args.spec or ())
-    head = base = dirty = None
+    head = base = dirty = tested_tree = None
     questions = []
     try:
-        head = git("rev-parse", "HEAD").decode("ascii").strip()
-        dirty = bool(git("status", "--porcelain"))
+        head, tree, dirty = checkout_state()
+        dirty = dirty or bool(before and before[2])
         checkout = f"Checkout `{head}`"
         if dirty:
             checkout += " with working-tree changes"
             questions.append("Can you rerun from a clean checkout so the test run can be tied to the PR revision?")
         lines.extend([f"{checkout}.", ""])
+        if not before or before[:2] != (head, tree):
+            dirty = True
+            questions.append("Can you rerun the tests? Katsuo could not verify that the checkout stayed on one revision.")
+        elif not dirty:
+            tested_tree = tree
         if args.base is not None:
             base, specs, scope_questions = review_scope(args.base, head, result.passed)
             lines.extend([f"Compared with base `{base}`.", ""])
@@ -515,7 +529,7 @@ def main():
                 "schema_version": 1,
                 "decision": decision,
                 "github": github_run(args.github_event) if args.github_event is not None else None,
-                "revisions": {"head": head, "base": base, "working_tree_dirty": dirty},
+                "revisions": {"head": head, "base": base, "tested_tree": tested_tree, "working_tree_dirty": dirty},
                 "suite": {
                     "passed": success, "tests_run": result.testsRun, "failures": failures,
                     "rerun_args": TEST_COMMAND,

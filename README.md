@@ -108,6 +108,10 @@ When a criterion also needs a decision from a person, add a section for review q
 - AC2: Should refunds follow the same rounding rule as purchases?
 ```
 
+## Release evidence
+
+Use `python3 release_evidence.py --report /tmp/katsuo-decision.json --commit HEAD` to see whether a release commit has the same source tree tested by CI. Use a report from your trusted pipeline. The result is a source check that a build or delivery workflow can consume. [Release evidence spec](docs/specs/release-source-evidence.md)
+
 ## Local code review
 
 Run a standalone read-only review against an approved UTF-8 spec, including Japanese requirements. The reviewer uses Python 3, Git, and a model installed in a local Ollama server. Katsuo is MIT-licensed. Model weights are installed separately under their own licenses.
