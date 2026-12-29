@@ -116,6 +116,8 @@ PR の先端、テスト用マージコミット、ベースコミット、ワ�
 
 Katsuo の GitHub ワークフローでは、リリース用のツールやワークフローを変更する PR でこの受け渡しを確認します。別のジョブがソースアーカイブとビルド記録をダウンロードし、PR の根拠と照合します。[CI の仕様](docs/specs/ci-release-handoff.md)を参照してください。
 
+GitHub でマージしたあとは、認証済みの `gh` を使って `python3 release_evidence.py --merged-pr --commit HEAD` を実行できます。元の PR のテスト結果を取得し、マージ後のソースと照合します。[マージ後の仕様](docs/specs/merged-release-evidence.md)
+
 ## ローカルコードレビュー
 
 承認済みの UTF-8 仕様書と Git の差分を照合する読み取り専用のレビュー機能です。日本語の仕様書を使えます。Python 3、Git、Ollama にインストール済みのモデルが必要です。Katsuo は MIT ライセンスです。モデルはそれぞれのライセンスに従って別途取得します。

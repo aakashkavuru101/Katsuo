@@ -116,6 +116,8 @@ Add `--artifact PATH` to record a build file's digest. In the delivery job, add 
 
 Katsuo's GitHub workflow exercises this handoff on PRs that touch the release tools or workflow. It publishes a source archive and build record. A separate job downloads both and verifies them against the PR evidence. [CI handoff spec](docs/specs/ci-release-handoff.md)
 
+After a GitHub merge, run `python3 release_evidence.py --merged-pr --commit HEAD` with an authenticated `gh` to recover the PR's test evidence and check whether it applies to the merged source. [Merged release evidence spec](docs/specs/merged-release-evidence.md)
+
 ## Local code review
 
 Run a standalone read-only review against an approved UTF-8 spec, including Japanese requirements. The reviewer uses Python 3, Git, and a model installed in a local Ollama server. Katsuo is MIT-licensed. Model weights are installed separately under their own licenses.
