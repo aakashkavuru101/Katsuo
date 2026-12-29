@@ -66,19 +66,27 @@ def reproduce(document):
         raise ValueError("The checkout changed during the rerun.")
 
     failed = result.failed_tests()
-    if not failed and result.testsRun == 0:
+    if targeted:
+        unverified = expected - result.passed - failed.keys()
+    else:
+        unverified = {name for name, outcome in result.outcomes(failed).items()
+                      if outcome in {"skipped", "expected failure"}}
+    if not failed and not unverified and result.testsRun == 0:
         raise ValueError("The rerun executed no tests.")
     reproduced = sorted(expected & failed.keys())
     if reproduced:
         status = "reproduced"
     elif failed:
         status = "different_failure"
+    elif unverified:
+        status = "inconclusive"
     else:
         status = "passed"
     return {
         "status": status, "selection": "targeted" if targeted else "full_suite",
         "tested_tree": tree, "tests_run": result.testsRun,
         "reproduced": reproduced, "not_reproduced": sorted(expected - failed.keys()),
+        "unverified": sorted(unverified),
         "failures": [{"test_id": name, "kinds": sorted(failed[name])} for name in sorted(failed)],
     }
 
